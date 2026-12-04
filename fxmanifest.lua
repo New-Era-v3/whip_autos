@@ -53,9 +53,11 @@ client_scripts {
     'client/power/gearbox.lua',     -- when it changes gear, from how hard the car is driven (Config.Gearbox)
 }
 
--- the Nitrous Bottle item's prop: stream/ for Legacy, stream_enhanced/ for Enhanced
--- no stream/ files in files below
-data_file 'DLC_ITYP_REQUEST' 'stream/whip_nitro_bottle.ytyp'
+-- The Nitrous Bottle item's prop, whip_nitro_bottle: the bottle in the item's picture, one of the Arena War Issi's
+-- boost bottles, which the game only has as a car part. stream/ holds it for Legacy, stream_enhanced/ for Enhanced.
+-- A streamed .ytyp loads by its name, so no stream/ file goes in files below: on Enhanced, which streams
+-- stream_enhanced/, a listed stream/ file would be packed into the resource's own files and it would not start.
+data_file 'DLC_ITYP_REQUEST' 'stream_enhanced/whip_nitro_bottle.ytyp'
 
 ui_page 'html/index.html'
 
