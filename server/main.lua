@@ -89,6 +89,11 @@ local function onClaim(source, player, vehicleId, anywhere, director)
     return true, may
 end
 
+--- The visit on this car is a work order (server/order.lua): paying becomes sending the basket to the mechanic.
+function AutosSessions.markOrder(vehicleId)
+    sessions[vehicleId].order = true
+end
+
 --- 'whip_autos:server:release': the player left. After a purchase the session is already gone.
 local function onRelease(source, _, vehicleId)
     local s = sessions[vehicleId]
@@ -250,6 +255,7 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
     -- The session is the permission: this player claimed this car and has not left it.
     local s = sessions[vehicleId]
     if not s or s.source ~= source then return fail('You are not working on that vehicle') end
+    if method == 'order' and not s.order then return fail('This is not a work order') end
 
     if not exports.whip_core:IsPlayerDrivingVehicle(source, vehicleId) then
         return fail('You must stay in the vehicle')
@@ -296,6 +302,7 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
                     slot = slot, tuning = true, price = price,
                     engine = slot == 'engine' and line.engine:lower() or nil,
                     layout = slot == 'drive' and type(change.value) == 'table' and change.value.layout or nil,
+                    change = change,   -- for a work order (server/order.lua)
                 }
             end
             goto nextLine
@@ -361,7 +368,9 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
                 -- the look); Off clears it. The boost stat follows the data (server/power/turbo.lua).
                 if slot == 18 then
                     local stage = PowerTurbo.stages[index]
-                    tuningChanges[#tuningChanges + 1] = { key = TUNING_TURBO_KEY, value = stage and { psi = stage.psi } or nil }
+                    local change = { key = TUNING_TURBO_KEY, value = stage and { psi = stage.psi } or nil }
+                    tuningChanges[#tuningChanges + 1] = change
+                    lines[#lines].change = change
                 end
             end
         end
@@ -375,6 +384,14 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
     end
 
     if #lines == 0 then return fail('Nothing in the basket') end
+
+    -- A mechanic's visit: nothing is charged or fitted here, and the previews come off.
+    if s.order then
+        endSession(vehicleId)
+        TriggerClientEvent('whip_autos:client:orderSent', source)
+        AutosOrder.place(source, vehicleId, lines)
+        return
+    end
 
     -- A Director goal on this car pays for the parts it asks for, up to its spend (server/director.lua): what it
     -- pays of each line comes off
@@ -476,7 +493,7 @@ local SHOP_NEAR = {
 --- The shop on everyone's map. whip keeps it while this resource runs; the same id again moves or renames it.
 local function showBlip()
     local b = Config.Blip
-    if not b or not b.show then return end
+    if Config.DevOnly or not b or not b.show then return end
     local c = Config.Shop.coords
     local ok, why = exports.whip_core:ShowBlip('everyone', 'shop', {
         coords = vector3(c.x, c.y, c.z), label = Config.Shop.label, sprite = b.sprite, color = b.color,
@@ -492,7 +509,12 @@ local function RegisterWithWhip()
         params = {
             { 'vehicleId', 'id' },   -- refused, not clamped, when it is not a valid id
         },
-    }, onClaim)
+    }, function(source, player, vehicleId)
+        if Config.DevOnly and exports.whip_core:HasDevTools(source) ~= true then
+            return false, 'Whiplash is closed. Take the car to a mechanic'
+        end
+        return onClaim(source, player, vehicleId)
+    end)
 
     -- /whiplash: the same claim without the floor, whip.devtools only.
     exports.whip_core:SecureCallback('whip_autos:claimAnywhere', {
@@ -517,8 +539,10 @@ local function RegisterWithWhip()
         if not grant then return false, 'Whiplash can only be opened on the shop floor' end
         ---@cast netId -nil -- it comes with the grant
         local ok, why = onClaim(source, player, vehicleId, true, true)
-        if ok then DirectorGoals.claimed(source, grant, netId) end
-        return ok, why
+        if not ok then return false, why end
+        DirectorGoals.claimed(source, grant, netId)
+        if grant.order then AutosSessions.markOrder(vehicleId) end
+        return true, why, grant.order == true
     end)
 
     exports.whip_core:SecureEvent('whip_autos:server:release', {
@@ -540,7 +564,7 @@ local function RegisterWithWhip()
         end,
         params = {
             { 'vehicleId', 'id' },
-            { 'method', 'enum', { 'cash', 'bank', 'free' } },   -- free: developer mode only (onPurchase)
+            { 'method', 'enum', { 'cash', 'bank', 'free', 'order' } },   -- free: developer mode only (onPurchase)
             -- At most 40 lines. `index` is refused, not clamped ('id', from -1 = stock); `slot` and
             -- `wheelType` are checked in onPurchase; the tuning fields by server/tuning.lua.
             { 'basket', 'list', {

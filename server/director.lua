@@ -93,6 +93,15 @@ local function live(g)
     return g ~= nil and (g.untilMs == nil or GetGameTimer() < g.untilMs)
 end
 
+--- Opens the shop for this driver where their car stands, as a work order (server/order.lua). False on a car a goal is
+--- waiting on.
+function DirectorGoals.openOrder(src, ent)
+    local had = grants[NetworkGetNetworkIdFromEntity(ent)]
+    if had and had.job then return false end
+    sendOpen(ent, { src }, { allowed = { [src] = true }, untilMs = GetGameTimer() + GRANT_MS, order = true })
+    return true
+end
+
 --- The grant that lets `src` claim this car off the shop floor, and the car's network id; nil when
 --- there is none. (server/main.lua's whip_autos:claimDirector.)
 ---@param src number

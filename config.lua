@@ -15,6 +15,10 @@ Config.Shop = {
     marker = false,
 }
 
+-- true: the shop itself (its floor, wheel entry and blip) is only for developers with developer mode on. Players get
+-- their parts through a mechanic: nerp_mechanic opens the same screen with OpenOrder (server/order.lua).
+Config.DevOnly = true
+
 -- The shop on everyone's map, at the floor, named as the shop is. `show = false` leaves it off. sprite and color are
 -- GTA's blip icon and colour numbers (825 is a sports car, 8 is pink).
 Config.Blip = {

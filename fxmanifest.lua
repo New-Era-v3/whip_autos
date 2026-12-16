@@ -25,6 +25,7 @@ server_scripts {
     'server/director.lua',  -- the Director's cards (Customise Vehicle, Force Open Whiplash)
     'server/engines.lua',   -- the engine swap list (engines.json)
     'server/tuning.lua',    -- tuning prices, saved on the car
+    'server/order.lua',     -- work orders: the basket goes to a mechanic instead of being paid and fitted
     'server/look.lua',      -- a Director car's Whiplash look; after tuning.lua
     'server/dev.lua',       -- developer tools, not part of the shop
     -- power: the turbo and the nitrous bottle

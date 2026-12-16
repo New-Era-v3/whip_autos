@@ -16,6 +16,7 @@ local frozen     = false   -- the car is held still so the throttle can rev it (
 local holdTurn   = 0       -- bumped by every holdStill call, so a pending hold is called off
 local anywhere   = false   -- opened with /whiplash: no shop floor to stay on
 local builder    = false   -- opened on the world builder's car to set how it spawns (Session.openBuilder)
+local order      = false   -- a mechanic's visit: the basket goes to a work order (server/order.lua)
 local saved      = nil     -- the look Save kept, until client/look.lua takes it (Session.takeLook)
 
 --- Starts the visit's watch loop; defined with the loop further down.
@@ -129,7 +130,7 @@ function Session.open(opts)
     -- The claim stops two players previewing on one car and lets the server restore it if this client vanishes.
     -- claimAnywhere (/whiplash) is for whip.devtools only, claimDirector for a car the Director let them into.
     local name = director and 'whip_autos:claimDirector' or anyPlace and 'whip_autos:claimAnywhere' or 'whip_autos:claim'
-    local claimed, answer = Whip.core:Callback(name, vId)
+    local claimed, answer, forOrder = Whip.core:Callback(name, vId)
     if not claimed then
         return false, answer or (director and 'Whiplash would not open here'
             or anyPlace and '/whiplash is a dev tool (whip.devtools, with developer mode on in /w)'
@@ -143,7 +144,7 @@ function Session.open(opts)
     end
 
     active, vehicle, vehicleId = true, veh, vId
-    anywhere = anyPlace
+    anywhere, order = anyPlace, forOrder == true
     basket, controlLost, section = {}, false, nil
     touched = {}
     catalogue = Catalogue.build(veh)
@@ -210,6 +211,9 @@ end
 
 --- Is this visit the world builder's, setting how a car spawns?
 function Session.isBuilder() return active and builder end
+
+--- Is this visit a mechanic's, picking parts for a work order?
+function Session.isOrder() return active and order end
 
 --- The page's Save: the basket as the car's look keeps it (ShopGoal.pack), and the visit ends.
 function Session.saveLook()
@@ -331,7 +335,7 @@ local function teardownLocal(revert)
 
     Cam.stop()
 
-    active, vehicle, vehicleId, anywhere, builder = false, nil, nil, false, false
+    active, vehicle, vehicleId, anywhere, builder, order = false, nil, nil, false, false, false
     basket, catalogue, controlLost = {}, nil, false
     section, originalProps, touched = nil, nil, {}
 

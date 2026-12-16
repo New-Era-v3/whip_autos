@@ -70,7 +70,9 @@ local function show()
         catalogue = Session.catalogue() or {},
         sections  = Config.Sections,
         basket    = Goals.dress(Session.basket()),
-        services  = Config.Services,   -- Repair: the same for every car
+        order     = Session.isOrder(),     -- a mechanic's visit: the basket goes to a work order
+        -- Repair: the same for every car. A mechanic repairs by hand.
+        services  = Session.isOrder() and {} or Config.Services,
         job       = Goals.model(),      -- a Director goal's checklist (client/director.lua), or none
         builder   = Session.isBuilder(),   -- setting how a Director car spawns (client/look.lua): Save, not pay
         standardCam = Session.standardCamera(),   -- the Standard camera button's state
@@ -251,7 +253,7 @@ cb('checkout', function(data)
     if #basket == 0 then return end
 
     local method = data.method
-    if method ~= 'cash' and method ~= 'bank' and method ~= 'free' then return end
+    if method ~= 'cash' and method ~= 'bank' and method ~= 'free' and method ~= 'order' then return end
 
     local lines = {}
     for _, b in ipairs(basket) do
@@ -307,6 +309,13 @@ RegisterNetEvent('whip_autos:client:purchaseResult', function(ok, err, total, re
         Whip.core:Notify('Fitted. Enjoy the car', 'success')
     end
     Session.close(true)
+end)
+
+--- The basket is on a work order now (server/order.lua): the parts come off again until a mechanic fits them.
+RegisterNetEvent('whip_autos:client:orderSent', function()
+    if not Session.isActive() then return end
+    Whip.core:Notify('Added to the work order', 'success')
+    Session.close(false)
 end)
 
 -- ============================================

@@ -61,6 +61,7 @@ local function RegisterWithWhip()
         -- Runs every time the wheel opens, so it must not block: Session.canEnter is natives only. A car a
         -- Director goal has let them into opens anywhere (client/director.lua).
         canInteract = function()
+            if Config.DevOnly and not Goals.here() and Whip.core:HasDevTools() ~= true then return false end
             local ok = Session.canEnter(Goals.here())
             return ok
         end,

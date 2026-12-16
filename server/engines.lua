@@ -56,6 +56,8 @@ local function power(e)
     return math.floor(watts / 745.7 + 0.5), math.floor(torque + 0.5)
 end
 
+Engines.power = power
+
 --- Every engine the shop lists, sorted by label.
 function Engines.list()
     if listCache then return listCache end

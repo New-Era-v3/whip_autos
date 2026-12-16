@@ -1805,7 +1805,8 @@ class BasketDialog extends Dialog {
         this.rows = new List(v, this.inner, o + 2, { over: true });
         this.tiles = [this.payTile('cash'), this.payTile('bank')];
         // Setting how a Director car spawns: one tile, Save, where the two pay tiles go.
-        this.saveTile = this.payTile('save');
+        this.saveTiles = [this.payTile('save'), this.payTile('order')];
+        this.saveTile = this.saveTiles[0];   // the one in use (update)
         // Developer mode: Free, on Keep shopping's row (the dialog is as tall as the screen with a full basket).
         this.freeTile = this.payTile('free', 760 - 96 - 290 - 20, 90);
         this.keep = this.key(o + 3);
@@ -1841,7 +1842,7 @@ class BasketDialog extends Dialog {
             if (kind === 'cash') {
                 roundRect(c, cx - 14, cy - 9, 28, 18, 2.5); c.stroke();
                 c.beginPath(); c.arc(cx, cy, 4, 0, Math.PI * 2);
-            } else if (kind === 'save') {
+            } else if (kind === 'save' || kind === 'order') {
                 c.moveTo(cx - 12, cy + 1); c.lineTo(cx - 4, cy + 9); c.lineTo(cx + 13, cy - 9);
             } else if (kind === 'free') {
                 // </>: developer mode
@@ -1858,6 +1859,7 @@ class BasketDialog extends Dialog {
             c.stroke();
             const words = { cash: ['Cash', 'From your pockets or wallet'], bank: ['Bank', 'Your default account'],
                             save: ['Save', 'The car spawns like this'],
+                            order: ['Add', 'To the work order'],
                             free: ['Free', 'Developer mode'] }[kind];
             text(c, words[0], 100, cy - 10, { size: 28, weight: 700, color: COL.text, display: true });
             wrap(c, words[1], 100, cy + 24, cw - 116, 26, 2, { size: 21, weight: 500, color: COL.text });
@@ -1874,8 +1876,8 @@ class BasketDialog extends Dialog {
         const P = 48, IW = 760 - 2 * P;
         const rowsH = n ? Math.min(6, n) * 104 : 150;
         let y = 34;
-        this.head.draw(`${epoch}|${b.count}|${b.builder}`, (c, w) => {
-            text(c, b.builder ? 'Spawns with' : 'Basket', 0, 46, { size: 22, weight: 700, spacing: 0.16, color: COL.text, upper: true });
+        this.head.draw(`${epoch}|${b.count}|${b.builder}|${b.order}`, (c, w) => {
+            text(c, b.order ? 'Work order' : b.builder ? 'Spawns with' : 'Basket', 0, 46, { size: 22, weight: 700, spacing: 0.16, color: COL.text, upper: true });
             const s = String(b.count);
             const bw = Math.max(40, measure(c, s, 22, 700) + 18);
             c.fillStyle = COL.accent;
@@ -1889,14 +1891,16 @@ class BasketDialog extends Dialog {
         y += 10;
         this.rows.region(P, y, IW, rowsH);
         this.rows.update(n ? { type: 'basket', items: b.rows.map((r, i) => (i === n - 1 ? Object.assign({}, r, { last: true }) : r)), scrollKey: 'basket' }
-            : { type: 'empty', items: [], color: COL.text, text: b.builder ? 'Nothing picked yet. Add parts from Customise: saved empty, the car spawns as it is.'
+            : { type: 'empty', items: [], color: COL.text, text: b.order ? 'Nothing picked yet. Add parts from Customise.'
+                : b.builder ? 'Nothing picked yet. Add parts from Customise: saved empty, the car spawns as it is.'
                 : 'Nothing in here yet. Add parts from Customise, or a repair.' }, b.focus);
         y += rowsH + 6;
         place(this.divs[1], P, y, 0.5);
         y += 10;
-        this.sums.draw(`${epoch}|${b.total}|${b.cash}|${b.builder}`, (c, w) => {
+        this.sums.draw(`${epoch}|${b.total}|${b.cash}|${b.builder}|${b.order}`, (c, w) => {
             if (b.builder) {
-                wrap(c, 'When the scenario makes this car, it comes out with these parts and this tuning.',
+                wrap(c, b.order ? `${b.total} with labour. The parts come off again until the work is approved and fitted by hand.`
+                    : 'When the scenario makes this car, it comes out with these parts and this tuning.',
                     0, 60, w, 40, 3, { size: 26, weight: 500, color: COL.text });
                 return;
             }
@@ -1920,6 +1924,8 @@ class BasketDialog extends Dialog {
             place(t.group, P + i * (tw + 20), y, 2);
             t.y = y; t.x = P + i * (tw + 20);
         });
+        this.saveTile = this.saveTiles[b.order ? 1 : 0];
+        this.saveTiles[b.order ? 0 : 1].group.visible = false;
         const s = this.saveTile;
         s.enabled = b.builder && !!b.onSave;
         s.group.visible = !!b.builder;
