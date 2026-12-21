@@ -1,16 +1,34 @@
 -- ============================================
 -- whip_autos — the settings page in /whip
 -- ============================================
--- What an owner changes, on a page in /whip → Settings → Autos (Whip.configPage, whip_core's helper):
--- config.lua is the default, what an admin saves there wins, and it is written into Config on both
--- sides, so the rest of autos keeps reading Config. Everything else (the camera, the shelves, the
--- parts' mod slots, the gearbox's figures) is config.lua's alone. What autos works out from Config at
--- load is rebuilt beside it, with Whip.onConfigChanged.
+-- /whip → Settings → Autos (Whip.configPage): config.lua is the default, what an admin saves wins, and it is written
+-- into Config on both sides, so autos keeps reading Config (and rebuilds what it works out from it with
+-- Whip.onConfigChanged). The groups follow the shop's shelves, with the shop shown beside them (html/settings.html).
+-- Anything not here is config.lua's alone.
 
 local WORLD = { x = { -5000, 5000 }, y = { -7000, 8000 }, z = { -200, 2000 } }
+local PLACE = { x = WORLD.x, y = WORLD.y, z = WORLD.z, w = { 0, 360 } }
 
 local function price(key, label, help)
     return { key = key, type = 'int', min = 0, max = 10000000, unit = '$', label = label, help = help }
+end
+
+--- A part list's prices (Config.Cosmetics and the like), each row named by its part. Its rows, names, mod slots and
+--- ids are config.lua's: a new part needs code anyway.
+local function priceList(key, label, help)
+    local n = #(Config[key] or {})
+    return {
+        key = key, type = 'records', minItems = n, maxItems = n, label = label, help = help, rowName = 'name',
+        fields = { { key = 'price', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Price' } },
+    }
+end
+
+--- A row of shared/power.lua's or shared/ecu.lua's by its key: the setting and the limits its value is read within.
+local function powerRow(rows, key)
+    for _, r in ipairs(rows) do
+        if r.key == key then return r end
+    end
+    error('no settings row ' .. key)
 end
 
 --- Config's value at a path ('Tuning.Stance.Height'), or nil.
@@ -28,15 +46,13 @@ local function onStep(x, step)
     return math.abs(q - math.floor(q + 0.5)) < 1e-6
 end
 
---- How far one of Whiplash's sliders goes (Config.Tuning.Stance.Height = { min, max, step }): its lowest and
---- highest, as two fields of the card at `base`. shared/tuning.lua clamps a value then snaps it to a whole step
---- (config.lua's), so both must be whole steps, and `neutral` (no change: 0, or 100 %) one inside them, or
---- every car would be moved off it.
-local function limits(base, sub, label, unit, lo, hi, neutral)
+--- A slider's range (Config.Tuning.Stance.Height = { min, max, step }) as two fields drawn as one line (`pair`).
+--- shared/tuning.lua snaps values to whole steps, so both ends must be whole steps with `neutral` (no change) inside.
+local function ends(base, sub, label, unit, lo, hi, neutral)
     local path = base .. '.' .. sub
+    local step = (configAt(path) or {}).step or 1
     local function cross(get)
         local min, max = get(path .. '.min'), get(path .. '.max')
-        local step = (configAt(path) or {}).step or 1
         if min >= max then return false, label .. ': the lowest must be below the highest' end
         if not (onStep(min, step) and onStep(max, step)) then
             return false, ('%s: the lowest and highest must be whole steps of %s'):format(label, tostring(step))
@@ -46,23 +62,12 @@ local function limits(base, sub, label, unit, lo, hi, neutral)
         end
         return true
     end
-    return {
-        { key = sub .. '.min', type = 'number', min = lo, max = hi, unit = unit, label = label .. ': lowest', cross = cross },
-        { key = sub .. '.max', type = 'number', min = lo, max = hi, unit = unit, label = label .. ': highest', cross = cross },
-    }
-end
-
-local function rangeCross(lo, hi, what)
-    return function(get)
-        if get(lo) >= get(hi) then return false, what .. ': the lowest must be below the highest' end
-        return true
+    local function field(endOf)
+        return { key = sub .. '.' .. endOf, type = 'number', min = lo, max = hi, step = step, unit = unit,
+                 label = label .. (endOf == 'min' and ': lowest' or ': highest'), pair = sub, pairLabel = label,
+                 endOf = endOf, neutral = neutral, cross = cross }
     end
-end
-
-local function driveCross(get)
-    local cap = get('Tuning.MaxDriveForce')
-    if cap and cap < get('Tuning.MinDriveForce') then return false, 'The power cap is below the power floor' end
-    return true
+    return { field('min'), field('max') }
 end
 
 --- Fields one after another, as one list.
@@ -74,134 +79,133 @@ local function fields(...)
     return out
 end
 
---- A part list's prices (Config.Cosmetics and the like): each row's name and price, and no more or fewer rows
---- than config.lua has. Its mod slots and ids are config.lua's: a new part needs code anyway.
-local function priceList(key, label, help)
-    local n = #(Config[key] or {})
-    return {
-        key = key, type = 'records', minItems = n, maxItems = n, label = label, help = help,
-        fields = {
-            { key = 'name', type = 'string', maxLen = 40, label = 'Name' },
-            { key = 'price', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Price' },
-        },
-    }
-end
-
---- Rows of shared/power.lua (PowerTurbo.rows) under `base` as one card: 'Turbo.TorquePerPsi' is its field 'TorquePerPsi'.
-local function card(base, label, help, rows, keys)
-    local byKey = {}
-    for _, r in ipairs(rows) do byKey[r.key] = r end
-    local list = {}
-    for _, k in ipairs(keys) do
-        local f = {}
-        for name, v in pairs(byKey[base .. '.' .. k]) do f[name] = v end
-        f.key = k
-        list[#list + 1] = f
+--- A dyno's stand stays within STAND_MOST metres of its dyno, nearer than its screen is drawn from.
+local STAND_MOST = 20.0
+local function standsNear(get)
+    for i, row in ipairs(get('Dyno.Places') or {}) do
+        local a, s = type(row) == 'table' and row.at, type(row) == 'table' and row.stand
+        if a and s then
+            local dx, dy, dz = s.x - a.x, s.y - a.y, s.z - a.z
+            if math.sqrt(dx * dx + dy * dy + dz * dz) > STAND_MOST then
+                return false, ('Dyno %d: its stand is more than %d m from it'):format(i, STAND_MOST)
+            end
+        end
     end
-    return { key = base, type = 'record', label = label, help = help, fields = list }
+    return true
 end
 
-local REALISTIC = { path = 'RealisticShifting', equals = true }
+--- GTA's vehicle classes as the shop's engine list groups them, in its order (html/js/app.js CLASS_ORDER).
+local ENGINE_CLASSES = {
+    { value = 7, label = 'Super' }, { value = 6, label = 'Sports' }, { value = 5, label = 'Sports Classics' },
+    { value = 4, label = 'Muscle' }, { value = 3, label = 'Coupes' }, { value = 1, label = 'Sedans' },
+    { value = 0, label = 'Compacts' }, { value = 2, label = 'SUVs' }, { value = 9, label = 'Off-road' },
+    { value = 8, label = 'Motorcycles' }, { value = 22, label = 'Open Wheel' }, { value = 12, label = 'Vans' },
+    { value = 11, label = 'Utility' }, { value = 10, label = 'Industrial' }, { value = 20, label = 'Commercial' },
+    { value = 17, label = 'Service' }, { value = 18, label = 'Emergency' }, { value = 19, label = 'Military' },
+}
+local CLASS = { type = 'int', min = 0, max = 22 }
 
--- Each kind of vehicle's stock gear change (PowerClasses, shared/power.lua), in class order.
-local shiftFields = {}
-for class = 0, 22 do
-    local c = PowerClasses[class]
-    if c then shiftFields[#shiftFields + 1] = { key = c.key, type = 'number', min = 0.25, max = 5, unit = '×', label = c.label } end
-end
-
-Whip.configPage({ label = 'Autos', groups = {
-    { label = 'The shop', settings = {
-        { key = 'Shop.label', type = 'string', maxLen = 30, label = 'Name', help = 'Shown on the radial entry ("Enter Whiplash").' },
-        { key = 'Shop.coords', type = 'vec3', here = true, limits = WORLD, label = 'Floor', help = 'The middle of the shop floor (the car lift). A driver on it opens the shop from the F1 wheel: Enter Whiplash.' },
-        { key = 'Shop.radius', type = 'number', min = 1, max = 50, unit = 'm', label = 'Floor size', help = 'How far from the middle a car still counts as on the floor. Paying is allowed 4 m further out. Keep it small: the roller door is about 6 m from the lift.' },
+Whip.configPage({ label = 'Autos', preview = 'html/settings.html', groups = {
+    { id = 'shop', label = 'The shop', settings = {
+        { key = 'Shop.label', type = 'string', maxLen = 30, label = 'Name' },
+        { key = 'Shop.coords', type = 'vec4', here = true, limits = PLACE, label = 'Shop entry location',
+          help = 'The middle of the car lift, facing the way a car on it does.' },
+        { key = 'Blip.show', type = 'bool', label = 'Shop on the map' },
         { key = 'WhoCanModify', type = 'enum', label = 'Who can modify a car',
           options = {
-              { value = 'anyone', label = 'Anyone can modify any vehicle' },
-              { value = 'ownerTuning', label = 'Only owners can modify performance and tuning' },
-              { value = 'owner', label = 'Only owners can modify at all' },
+              { value = 'anyone', label = 'Anyone' },
+              { value = 'ownerTuning', label = 'Owners only for performance and tuning' },
+              { value = 'owner', label = 'Owners only' },
           },
-          help = 'Whoever drives a car someone owns onto the floor. Performance and tuning: the Performance shelf\'s parts and turbo, and the Tuning shelf (engine swap, stance, handling, drivetrain); anyone else can still change its looks and repair it. At all: anyone else can only repair it. A car nobody owns (a street car, a rental, a scenario\'s car) is open to whoever drives it.' },
-        { key = 'Camera.followParts', type = 'bool', label = 'Camera moves to each part',
-          help = 'On: opening a part (the wheels, the exhaust, the spoiler) moves the camera to that part\'s own shot. Off: the standard camera, which stays on the orbit shot and moves only when the player turns or zooms it. Each player can switch it for themselves with the Standard camera button in the shop; this is what they get until they do.' },
+          help = 'Anyone can still repair.' },
+        price('RepairPrice', 'Repair price'),
     } },
-    { label = 'Price list', settings = {
-        { key = 'Tuning', type = 'record', label = 'Tuning',
-          help = 'An engine swap costs its price each time. Stance, the handling setup and the drivetrain are bought once per car; adjusting them after is free.',
-          fields = {
-              { key = 'EngineSwapPrice', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Engine swap' },
-              { key = 'StancePrice', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Stance' },
-              { key = 'SetupPrice', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Handling setup' },
-              { key = 'DrivetrainPrice', type = 'int', min = 0, max = 10000000, unit = '$', label = 'Drivetrain' },
-          } },
-        priceList('Cosmetics', 'Body parts', 'A slot the car has no parts for is hidden.'),
-        priceList('Wheels', 'Wheels', 'A car\'s wheels, and a bike\'s rear wheel.'),
-        priceList('Performance', 'Performance parts', 'Engine, brakes, transmission, suspension, armour: the price of each level.'),
-        priceList('Toggles', 'On / off parts', 'Tyre smoke (sold on the Wheels shelf) and xenon lights. The Turbo row\'s price is not used: each turbo stage has its own price (config.lua, Config.Turbo.Stages).'),
-        price('TyreSmokeColours.colourPrice', 'Tyre smoke colour change', 'On a car that already has tyre smoke. Fitting it costs the Tyre Smoke price (On / off parts).'),
-        price('XenonColours.colourPrice', 'Xenon colour change', 'On a car that already has xenons. Fitting them costs the Xenon Lights price.'),
-        price('WindowTints.price', 'Window tint', 'Any tint but stock, which is free.'),
-        price('Neon.price', 'Neon kit', 'Any neon layout (front, back, sides and their mixes). Off is free. Cars only.'),
-        price('Neon.colourPrice', 'Neon colour', 'Changing the neon\'s colour.'),
-        price('Extras.price', 'Extra switch', 'Switching one of a car\'s extras (light bars, roof racks, covers) on or off, on the Extras shelf. Only cars with extras show the shelf.'),
-        priceList('PaintTargets', 'Paint', 'What each part of the car costs to paint.'),
-        priceList('PaintExtras', 'On the paint shelf', 'The livery.'),
-        priceList('Services', 'Services', 'Work on the car, applied only once paid.'),
+    { id = 'cosmetics', label = 'Cosmetics', settings = {
+        priceList('Cosmetics', 'Body parts'),
+        price('WindowTints.price', 'Window tint'),
+        price('Neon.price', 'Neon kit'),
+        price('Neon.colourPrice', 'Neon colour'),
+        price('Extras.price', 'Extra switch'),
     } },
-    -- Power: the turbo and nitrous (their rows and limits are in shared/power.lua), top speed and engine swaps.
-    { label = 'Power', settings = {
-        card('Turbo', 'Turbo', 'Turbos are sold at Whiplash in stages (config.lua Config.Turbo.Stages: the psi and price of each; reprice them freely, but never remove one or change its psi once bought). Extra engine torque per psi of full boost (0.03: a 15 psi turbo adds 45%; 0: only GTA\'s own small turbo part and its sound), and the seconds the smallest and the biggest turbo take from no boost to full, foot flat at the limiter (at idle revs about six times as long). Each gear change dumps a random share of the boost, between the least and the most.',
-             PowerTurbo.rows, { 'TorquePerPsi', 'SpoolFastest', 'SpoolSlowest', 'ShiftLossMin', 'ShiftLossMax' }),
-        card('Nitrous', 'Nitrous', 'The engine\'s torque while the button is held (3 is three times), the seconds of boost in a full bottle, and how long fitting one takes.',
-             PowerNitrous.rows, { 'Torque', 'BottleSeconds', 'InstallSeconds' }),
+    { id = 'wheels', label = 'Wheels', settings = {
+        priceList('Wheels', 'Wheels'),
+        price('TyreSmokeColours.colourPrice', 'Tyre smoke colour'),
+    } },
+    { id = 'performance', label = 'Performance', settings = {
+        priceList('Performance', 'Performance parts', 'Per level.'),
+        -- Its Turbo row stays (a saved list must keep config.lua's rows) but is not read: the turbo has its own price.
+        priceList('Toggles', 'On / off parts', 'The Turbo row is not used: see Turbo below.'),
+        price('XenonColours.colourPrice', 'Xenon colour'),
+        price('Turbo.Price', 'Turbo'),
+        powerRow(PowerTurbo.rows, 'Turbo.TorquePerPsi'),
+        powerRow(PowerNitrous.rows, 'Nitrous.Torque'),
+        powerRow(PowerNitrous.rows, 'Nitrous.BottleSeconds'),
+    } },
+    { id = 'paints', label = 'Paints', settings = {
+        priceList('PaintTargets', 'Paint'),
+        priceList('PaintExtras', 'Livery'),
+    } },
+    { id = 'tuning', label = 'Tuning', settings = {
+        price('Tuning.EngineSwapPrice', 'Engine swap'),
+        -- The engine types switched off and marked sound only are drawn inside this row; the engines are the server's
+        -- (engines.json), asked each time the page opens.
+        { key = 'Tuning.HiddenEngines', type = 'list', maxItems = 2000, widget = 'checklist', label = 'Engines offered',
+          item = { type = 'string', maxLen = 40, pattern = '^[%w_%-]+$', patternWhy = 'is a model name' },
+          help = 'Sound only: a swap changes the sound, not the power.',
+          choiceGroups = ENGINE_CLASSES, groupSwitch = 'Tuning.HiddenEngineClasses',
+          groupMark = { path = 'Tuning.SoundOnlyEngineClasses', label = 'Sound only' },
+          choices = IsDuplicityVersion() and function() return Engines.choices() end or nil },
+        { key = 'Tuning.HiddenEngineClasses', type = 'list', item = CLASS, maxItems = 23,
+          label = 'Engine types left out' },
+        { key = 'Tuning.SoundOnlyEngineClasses', type = 'list', item = CLASS, maxItems = 23,
+          label = 'Engine types that swap the sound only' },
+        price('Tuning.StancePrice', 'Stance', 'Once per car.'),
+        { key = 'Tuning.Stance', type = 'record', label = 'Stance ranges',
+          fields = fields(
+              ends('Tuning.Stance', 'Height', 'Ride height', 'cm', -50, 50, 0),
+              ends('Tuning.Stance', 'Track', 'Track', 'cm', -30, 30, 0),
+              ends('Tuning.Stance', 'Camber', 'Camber', '°', -30, 30, 0),
+              ends('Tuning.Stance', 'Width', 'Wheel width', '%', 30, 300, 100),
+              ends('Tuning.Stance', 'Size', 'Wheel size', '%', 30, 400, 100)
+          ) },
+        price('Tuning.SetupPrice', 'Handling', 'Once per car.'),
+        { key = 'Tuning.Setup', type = 'record', label = 'Handling ranges',
+          fields = fields(
+              ends('Tuning.Setup', 'Springs', 'Springs', '%', 5, 500, 100),
+              ends('Tuning.Setup', 'Dampers', 'Dampers', '%', 5, 500, 100),
+              ends('Tuning.Setup', 'AntiRoll', 'Anti-roll', '%', 0, 500, 100),
+              ends('Tuning.Setup', 'Steering', 'Steering lock', '%', 20, 300, 100),
+              ends('Tuning.Setup', 'Grip', 'Grip', '%', 20, 300, 100),
+              ends('Tuning.Setup', 'Handbrake', 'Handbrake', '%', 5, 500, 100)
+          ) },
+        price('Tuning.DrivetrainPrice', 'Drivetrain', 'Once per car.'),
+        { key = 'Tuning.Drive', type = 'record', label = 'AWD split range',
+          fields = ends('Tuning.Drive', 'Split', 'AWD front share', '%', 1, 99, 50) },
+        price('Ecu.Price', 'ECU'),
+        powerRow(Ecu.rows, 'Ecu.Points'),
+    } },
+    -- No shelf of the shop shows these: their settings take the page's width.
+    { id = 'driving', label = 'Driving', preview = false, settings = {
         { key = 'TopSpeedBonusMph', type = 'number', min = 0, max = 200, unit = 'mph', label = 'Top speed bonus',
-          help = 'Added to every car\'s and motorbike\'s top speed by making its gears longer, not by adding power: a car only reaches it if it has the power to. 0 turns it off.' },
-        { key = 'Tuning.MinDriveForce', type = 'number', min = 0.01, max = 5, label = 'Swapped engine: power floor', cross = driveCross,
-          help = 'A swapped engine\'s power is the donor\'s drive force × donor weight ÷ this car\'s weight, never below this.' },
-        { key = 'Tuning.MaxDriveForce', type = 'number', min = 0.01, max = 5, offWhenEmpty = true, emptyLabel = 'no cap', label = 'Swapped engine: power cap', cross = driveCross,
-          help = 'Never above this (0.6, say). Empty: no cap.' },
-        { key = 'Gearbox.Enabled', type = 'bool', label = 'Gearbox computer',
-          help = 'On: cars change gear like a real automatic. A light foot changes up early and lets the revs fall low; a foot flat to the floor gets GTA\'s own change at peak power. A controller only for now (a keyboard key is only on or off).' },
-    } },
-    { label = 'Shifting', settings = {
+          help = 'Every car on the server. 0: off.' },
         { key = 'RealisticShifting', type = 'bool', label = 'Realistic shifting',
-          help = 'Every car on the server, not only Whiplash customers. On: every kind of vehicle shifts slowly on its stock transmission (the times below), and each transmission upgrade at Whiplash makes it much quicker. Off: every kind shifts at GTA\'s own speed (config.lua PlainShiftTimeByClass, all 1), and an upgrade does only what GTA\'s own does.' },
-        { key = 'ShiftTimeByClass', type = 'record', fields = shiftFields, label = 'Stock shift time by kind', shownWhen = REALISTIC,
-          help = 'How long a gear change takes on each kind\'s stock transmission, against GTA\'s own: 5 is very slow, 1 is GTA\'s own, 0.25 a sequential box.' },
-        { key = 'ShiftTimeByModel', type = 'map', keyPattern = '^[%w_]+$', keyWhy = 'is a model name',
-          keyLabel = 'Model', each = { type = 'number', min = 0.25, max = 5, label = 'Shift time' }, label = 'Shift time by car',
-          help = 'A car\'s own gear change time, by its model name (sultan, adder), instead of its kind\'s, with realistic shifting on or off. With it on, this is the stock transmission\'s, and the upgrades still make it quicker from there.' },
+          help = 'Every car on the server: slow stock gearboxes, quicker with each upgrade.' },
+        { key = 'Gearbox.Enabled', type = 'bool', label = 'Gearbox computer', help = 'Controller only.' },
     } },
-    { label = 'How far the sliders go', settings = {
-        { key = 'Tuning.Stance', type = 'record', label = 'Stance',
-          help = 'The lowest and highest each stance slider at Whiplash goes. Each must be a whole step of the slider (config.lua), with no change (0, or 100 %) inside. Suspension travel can follow ride height: its change per cm (0.04 is 4%; 0, the default, is off, as it hurts handling more than it helps), kept between its least and most, as shares of the car\'s own. Cars already stanced keep the old travel.',
-          fields = fields(
-              limits('Tuning.Stance', 'Height', 'Ride height', 'cm', -50, 50, 0),
-              limits('Tuning.Stance', 'Track', 'Track', 'cm', -30, 30, 0),
-              limits('Tuning.Stance', 'Camber', 'Camber', '°', -30, 30, 0),
-              limits('Tuning.Stance', 'Width', 'Wheel width', '%', 30, 300, 100),
-              limits('Tuning.Stance', 'Size', 'Wheel size', '%', 30, 400, 100),
-              {
-                  { key = 'Travel.perCm', type = 'number', min = 0, max = 0.2, apply = 'restart', why = 'Cars already stanced keep the old travel.',
-                    label = 'Travel: change per cm' },
-                  { key = 'Travel.min', type = 'number', min = 0.05, max = 5, apply = 'restart', why = 'Cars already stanced keep the old travel.',
-                    label = 'Travel: least', cross = rangeCross('Tuning.Stance.Travel.min', 'Tuning.Stance.Travel.max', 'Travel') },
-                  { key = 'Travel.max', type = 'number', min = 0.05, max = 5, apply = 'restart', why = 'Cars already stanced keep the old travel.',
-                    label = 'Travel: most', cross = rangeCross('Tuning.Stance.Travel.min', 'Tuning.Stance.Travel.max', 'Travel') },
-              }
-          ) },
-        { key = 'Tuning.Setup', type = 'record', label = 'Handling',
-          help = 'The lowest and highest each handling slider at Whiplash goes, against the car\'s own (100 %). Each must be a whole step of the slider (config.lua), with 100 % inside.',
-          fields = fields(
-              limits('Tuning.Setup', 'Springs', 'Springs', '%', 5, 500, 100),
-              limits('Tuning.Setup', 'Dampers', 'Dampers', '%', 5, 500, 100),
-              limits('Tuning.Setup', 'AntiRoll', 'Anti-roll', '%', 0, 500, 100),
-              limits('Tuning.Setup', 'Steering', 'Steering lock', '%', 20, 300, 100),
-              limits('Tuning.Setup', 'Grip', 'Grip', '%', 20, 300, 100),
-              limits('Tuning.Setup', 'Handbrake', 'Handbrake', '%', 5, 500, 100)
-          ) },
-        { key = 'Tuning.Drive', type = 'record', label = 'Drivetrain',
-          help = 'How far the AWD front share slider goes: the share of the power at the front wheels, with 50 % inside.',
-          fields = limits('Tuning.Drive', 'Split', 'AWD front share', '%', 1, 99, 50) },
+    { id = 'dyno', label = 'Dyno', preview = false, settings = {
+        -- Each dyno placed from a free camera (PlacePoint `fly`), its stand placed apart and kept in `stand`
+        -- (DynoBed.standOf; empty: in front of the bed).
+        { key = 'Dyno.Places', type = 'records', minItems = 0, maxItems = DynoBed.MOST, rowLabel = 'Dyno',
+          addLabel = 'Add a dyno', addPlaces = true, label = 'Dynos', cross = standsNear,
+          fields = {
+              { key = 'at', type = 'vec4', here = true, limits = PLACE, label = 'Where',
+                place = { model = DynoBed.MODEL, fly = true, parts = {
+                    { model = DynoBed.RAMPS },
+                    { model = DynoBed.SCREEN.model, x = DynoBed.STAND_AT[1], y = DynoBed.STAND_AT[2],
+                      id = 'stand', own = true, label = 'Stand', field = 'stand' },
+                } } },
+              { key = 'stand', type = 'vec4', nullable = true, here = true, limits = PLACE, label = 'Stand',
+                place = { model = DynoBed.SCREEN.model, fly = true } },
+          } },
     } },
 } })

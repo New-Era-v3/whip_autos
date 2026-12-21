@@ -7,42 +7,31 @@
 -- The shop floor
 -- ============================================
 
---- Optional floor marker (Config.Shop.marker). The thread only exists while it is on: a Wait(0) loop
---- costs its wake even when it draws nothing. Being on the floor is checked by Session.canEnter, not here.
-local markerRunning = false
+--- Why whip_core last refused the mark, said once until the mark is shown or the reason changes.
+local floorRefused = nil
 
-local function startMarker()
-    if not Config.Shop.marker or markerRunning then return end
-    markerRunning = true
-    CreateThread(function()
-        -- Read each time round: the floor can be moved, resized or switched off in /whip.
-        while Config.Shop.marker do
-            local shop = Config.Shop
-            local sleep = 1000
-            local p = GetEntityCoords(PlayerPedId())
-
-            if #(p - shop.coords) < 60.0 then
-                sleep = 0
-                DrawMarker(
-                    1,                      -- cylinder
-                    shop.coords.x, shop.coords.y, shop.coords.z - 0.95,
-                    0.0, 0.0, 0.0,
-                    0.0, 0.0, 0.0,
-                    shop.radius * 2.0, shop.radius * 2.0, 0.7,
-                    240, 70, 130, 90,       -- whiplash pink
-                    ---@diagnostic disable-next-line: param-type-mismatch -- no texture: nil (the natives library types them string)
-                    false, false, 2, false, nil, nil, false
-                )
-            end
-
-            Wait(sleep)
-        end
-        markerRunning = false
-    end)
+--- The lift marked on the ground (Config.Shop.marker): whip_core's bay with a wrench, lit once a car is on it. Being on
+--- the floor is Session.canEnter's to say. whip_core refuses a mark it cannot draw (a radius outside 0.5 to 10 m):
+--- the shop still opens, unmarked, and the console says why.
+local function markFloor()
+    local shop = Config.Shop
+    if shop.marker == false then
+        Whip.core:HideGroundBay('floor')
+        floorRefused = nil
+        return
+    end
+    -- its heading is the entry's w
+    local shown, why = Whip.core:ShowGroundBay('floor', { coords = shop.coords, icon = 'wrench', radius = shop.radius })
+    if shown then
+        floorRefused = nil
+    elseif why ~= floorRefused then
+        floorRefused = why
+        print(('[whip_autos] the shop floor is not marked (Config.Shop): %s'):format(tostring(why)))
+    end
 end
 
-startMarker()
-Whip.onConfigChanged('Shop.marker', startMarker)
+Whip.register(markFloor)
+Whip.onConfigChanged('Shop', markFloor)
 
 -- ============================================
 -- Radial entry

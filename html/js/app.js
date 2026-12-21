@@ -15,8 +15,9 @@ const wheelArt = (c) => (c.wheelType !== undefined && c.wheelType >= 0 && c.whee
 const MOD_ART = { 0: 'spoiler', 1: 'bumper_f', 2: 'bumper_r', 3: 'skirts', 4: 'exhaust', 5: 'cage', 6: 'grille', 7: 'hood',
                   8: 'fender', 9: 'fender', 10: 'roof', 27: 'trim', 30: 'dials', 33: 'steering',
                   11: 'engine', 12: 'brakes', 13: 'transmission', 15: 'suspension', 16: 'armour', 18: 'turbo',
-                  22: 'headlights' };
-const MOD_SRC = { turbo: 'img/art/turbo.webp' };        // pictures kept elsewhere (the turbo is the shelf's)
+                  22: 'headlights', ecu: 'ecu' };
+// pictures kept elsewhere (the turbo is the shelf's; the ECU, tuned on the dyno, has the Tuning shelf's dyno graph)
+const MOD_SRC = { turbo: 'img/art/turbo.webp', ecu: 'img/art/dyno.svg' };
 // Where a picture needs its own place on the card (shares of the card; size x its height).
 const MOD_PLACE = {
     spoiler: { x: 0.72, y: 0.68, size: 1.55 },
@@ -28,10 +29,11 @@ const MOD_PLACE = {
     engine: { x: 0.76, y: 0.7, size: 1.45 }, transmission: { x: 0.7, y: 0.68, size: 1.5 },
     brakes: { x: 0.74, y: 0.66, size: 1.22 }, suspension: { x: 0.8, y: 0.66, size: 1.45 },
     armour: { x: 0.76, y: 0.72, size: 1.3 }, headlights: { x: 0.7, y: 0.6, size: 1.35 },
+    ecu: { x: 0.8, y: 0.68, size: 0.72 },   // as the Tuning shelf's category cards place the dyno graph
 };
 // Parts with yellow pieces print in colour; the all-metal ones stay black and white.
 const PAINTED = new Set(['spoiler', 'bumper_f', 'bumper_r', 'skirts', 'hood', 'fender', 'roof', 'headlights',
-                         'cage', 'trim', 'dials', 'steering', 'engine', 'brakes', 'suspension']);
+                         'cage', 'trim', 'dials', 'steering', 'engine', 'brakes', 'suspension', 'ecu']);
 const modArt = (c) => {
     const n = MOD_ART[c.slot];
     return n ? Object.assign({ src: MOD_SRC[n] || `img/mods/${n}.webp`, color: PAINTED.has(n) }, MOD_PLACE[n] || {}) : null;
@@ -432,13 +434,12 @@ function paintKey(cat, k) {
 const CLASS_NAMES = {
     0: 'Compacts', 1: 'Sedans', 2: 'SUVs', 3: 'Coupes', 4: 'Muscle', 5: 'Sports Classics',
     6: 'Sports', 7: 'Super', 8: 'Motorcycles', 9: 'Off-road', 10: 'Industrial', 11: 'Utility',
-    12: 'Vans', 14: 'Boats', 15: 'Helicopters', 16: 'Planes', 17: 'Service', 18: 'Emergency',
-    19: 'Military', 20: 'Commercial', 22: 'Open Wheel',
+    12: 'Vans', 17: 'Service', 18: 'Emergency', 19: 'Military', 20: 'Commercial', 22: 'Open Wheel',
 };
 const className = (c) => CLASS_NAMES[c] || 'Other';
 
-// Type order: fast cars first, sound-only classes last; unlisted classes go on the end.
-const CLASS_ORDER = [7, 6, 5, 4, 3, 1, 0, 2, 9, 8, 22, 12, 11, 10, 20, 17, 18, 19, 14, 15, 16];
+// Type order: fast cars first; unlisted classes go on the end.
+const CLASS_ORDER = [7, 6, 5, 4, 3, 1, 0, 2, 9, 8, 22, 12, 11, 10, 20, 17, 18, 19];
 
 let engineView  = 'types';   // 'types', or 'list' (one type's engines)
 let engineClass = null;      // the type on show
@@ -450,10 +451,11 @@ function engineByModel(model) {
     return engines.find((e) => e.model === model) || null;
 }
 
-// "344 hp · 608 Nm" (server/engines.lua works both out), or '' when the list has no figures.
+// "344 hp · 282 lb-ft", as the dyno reads the engine (server/engines.lua and client/tuning.lua work them out), or ''
+// when the list has no figures.
 function enginePower(e) {
     if (!e || !(e.hp > 0) || !(e.torque > 0)) return '';
-    return `${e.hp.toLocaleString('en-US')} hp · ${e.torque.toLocaleString('en-US')} Nm`;
+    return `${e.hp.toLocaleString('en-US')} hp · ${e.torque.toLocaleString('en-US')} lb-ft`;
 }
 
 // While the search box has focus, Lua stops passing keys to the game (else W would rev the car).
@@ -1525,7 +1527,7 @@ window.addEventListener('message', (event) => {
             setOrbiting(!!d.hidden);
             break;
 
-        // The Standard camera button's state, after a press or a change of the server's default (ui.lua).
+        // The Standard camera button's state, after a press (ui.lua).
         case 'camera':
             standardCam = d.standard === true;
             render();
@@ -1542,6 +1544,24 @@ window.addEventListener('message', (event) => {
         // Payment refused (the notification says why): re-enable the tiles.
         case 'purchaseFailed':
             unlatchPay();
+            break;
+
+        // The /whip settings page's preview (html/js/preview.js): new prices, names, lists and ranges drawn where the
+        // shop is, without the reset 'open' does, and with `go` a move to a place: ['customise', 'tuning', 'engine'].
+        case 'preview':
+            if (!isOpen) break;
+            if (d.catalogue) catalogue = d.catalogue;
+            if (d.sections) sections = d.sections;
+            if (d.services) services = d.services;
+            if (d.engines) {
+                engines = d.engines.slice().sort((a, b) => String(a.label).localeCompare(String(b.label)));
+                maxHp = Math.max(1, ...engines.map((e) => e.hp || 0));
+            }
+            if (Array.isArray(d.go) && d.go.join('/') !== path.join('/')) {
+                path = d.go.map(String);
+                syncFocus();
+            }
+            render();
             break;
     }
 });

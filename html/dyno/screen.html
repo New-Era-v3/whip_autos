@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="darkreader-lock">
+<title>Dyno</title>
+<style>
+@font-face {
+    font-family: 'Inter';
+    font-weight: 400 800;
+    src: url('../fonts/inter-400-800-latin.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Rajdhani';
+    font-weight: 600;
+    src: url('../fonts/rajdhani-600-latin.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Rajdhani';
+    font-weight: 700;
+    src: url('../fonts/rajdhani-700-latin.woff2') format('woff2');
+}
+
+:root {
+    --navy: #081a45;
+    --deep: #040f2c;
+    --line: rgba(255, 255, 255, 0.14);
+    --text: #f4f7ff;
+    --mid: #9fb0d6;
+    --power: #ffd200;
+    --torque: #22a8ee;
+    --boost: #f0468c;
+    --nitrous: #b48cff;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+    width: 1280px;
+    height: 1080px;
+    overflow: hidden;
+    background: var(--deep);
+    color: var(--text);
+    font-family: 'Inter', sans-serif;
+}
+
+/* the atlas: one full-size cell, two half-size ones under it; each holds a whole screen */
+.cell {
+    position: absolute;
+    width: 1280px; height: 720px;
+    transform-origin: 0 0;
+}
+.cell.c0 { left: 0; top: 0; }
+.cell.c1 { left: 0; top: 720px; transform: scale(0.5); }
+.cell.c2 { left: 640px; top: 720px; transform: scale(0.5); }
+
+.screen {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    display: flex;
+    background: linear-gradient(160deg, #0b2360 0%, var(--navy) 46%, var(--deep) 100%);
+}
+
+/* the readings, down the left */
+.side {
+    width: 352px;
+    padding: 26px 26px 22px 30px;
+    display: flex;
+    flex-direction: column;
+    border-right: 2px solid var(--line);
+}
+
+.head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+}
+.title {
+    font: 700 40px/1 'Rajdhani', sans-serif;
+    letter-spacing: 6px;
+    color: var(--power);
+}
+.state {
+    font: 700 24px/1 'Rajdhani', sans-serif;
+    letter-spacing: 2px;
+    padding: 9px 14px 7px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+}
+.state.go { background: var(--power); color: #131313; }
+.state.done { background: #2fd27a; color: #06200f; }
+.state.cut { background: #f5a524; color: #241500; }
+/* a car wobbling on the rollers, and the emergency stop once it came off them */
+.state.warn { background: #f5a524; color: #241500; animation: pulse 0.5s ease-in-out infinite; }
+.state.alarm { background: #ff2d3d; color: #fff; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+.screen::after {
+    content: '';
+    position: absolute;
+    left: 0; top: 0; right: 0; bottom: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(255, 30, 45, 0.25) 0%, rgba(255, 30, 45, 0.6) 100%);
+}
+.screen.alarm::after { animation: alarm 0.5s ease-in-out 8; }
+@keyframes alarm { 50% { opacity: 1; } }
+
+.tile {
+    position: relative;
+    padding: 10px 0 12px 20px;
+    margin-bottom: 12px;
+}
+.tile::before {
+    content: '';
+    position: absolute;
+    left: 0; top: 12px; bottom: 14px;
+    width: 7px;
+    border-radius: 4px;
+    background: var(--mark);
+}
+.tile.power { --mark: var(--power); }
+.tile.torque { --mark: var(--torque); }
+.tile.boost { --mark: var(--boost); }
+.tile.off { opacity: 0.28; }
+.label {
+    font: 600 22px/1 'Rajdhani', sans-serif;
+    letter-spacing: 3px;
+    color: var(--mid);
+    text-transform: uppercase;
+}
+.value {
+    display: flex;
+    align-items: baseline;
+    font: 700 92px/0.98 'Rajdhani', sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+.value small {
+    margin-left: 10px;
+    font: 600 30px/1 'Rajdhani', sans-serif;
+    color: var(--mid);
+}
+.tile.boost .value { font-size: 64px; }
+.tile.boost .at:empty { display: none; }
+
+/* the road run: three times to the marks, all speed's colour, one size */
+.screen.road .tile { --mark: var(--power); }
+.screen.road .tile.off { opacity: 1; }
+.screen.road .value, .screen.road .tile.boost .value { font-size: 80px; }
+.screen.road .tile.boost .at:empty { display: block; }
+.at {
+    height: 20px;
+    font: 500 18px/20px 'Inter', sans-serif;
+    color: var(--mid);
+}
+
+.foot {
+    margin-top: auto;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-top: 12px;
+    border-top: 2px solid var(--line);
+}
+.rpm {
+    font: 700 56px/1 'Rajdhani', sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+.rpm small { margin-left: 8px; font: 600 24px/1 'Rajdhani', sans-serif; color: var(--mid); }
+.gear {
+    font: 700 34px/1 'Rajdhani', sans-serif;
+    color: var(--mid);
+}
+.nitrous {
+    position: absolute;
+    right: 0; top: 14px;
+    font: 700 22px/1 'Rajdhani', sans-serif;
+    letter-spacing: 2px;
+    padding: 7px 11px 5px;
+    border-radius: 7px;
+    background: var(--nitrous);
+    color: #1a0b3a;
+    display: none;
+}
+.nitrous.on { display: block; }
+
+.graph { flex: 1; position: relative; }
+canvas { position: absolute; left: 0; top: 0; }
+
+/* The ECU tuner: the dyno's screen, full screen, while someone tunes on it. Everything in it is placed by the layout
+   Lua sends (design px of the 1280 x 720 screen); the page only paints. */
+.prog {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    display: none;
+    overflow: hidden;
+    background: linear-gradient(160deg, #0b2360 0%, var(--navy) 46%, var(--deep) 100%);
+}
+.prog .abs { position: absolute; }
+/* the header: what it is and the car, and the keys of the player tuning */
+.prog .appbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 0 48px;
+    border-bottom: 2px solid var(--line);
+}
+.prog .aname { display: flex; align-items: baseline; gap: 20px; min-width: 0; }
+.prog .atitle {
+    font: 700 36px/1 'Rajdhani', sans-serif;
+    letter-spacing: 6px;
+    color: var(--text);
+    white-space: nowrap;
+}
+.prog .atitle b { color: var(--power); font-weight: 700; }
+.prog .acar {
+    font: 700 26px/1 'Rajdhani', sans-serif;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    color: var(--mid);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* the keys of the player tuning: a white keycap, or the pad's own button picture (img/pad, whip's) */
+.hintrow { display: none; align-items: center; gap: 22px; flex-shrink: 0; }
+.hintrow.on { display: flex; }
+.hint {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 600 20px/1 'Rajdhani', sans-serif;
+    letter-spacing: 1px;
+    color: var(--text);
+    white-space: nowrap;
+}
+.hint kbd {
+    min-width: 30px;
+    padding: 6px 8px 4px;
+    border-radius: 6px;
+    background: var(--text);
+    color: var(--deep);
+    font: 700 17px/1 'Rajdhani', sans-serif;
+    letter-spacing: 1px;
+    text-align: center;
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
+}
+.hint img { width: 30px; height: 30px; display: block; }
+/* a mouse button: whip's mouse (whip_core's creator), the button lit */
+.hint .mouse { width: 21px; height: 31px; flex: 0 0 auto; color: var(--text); }
+.hint .mouse .line { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.hint .mouse .lit { fill: var(--power); }
+/* over a run the tuner started: a bar above the graph */
+.graph .hintrow {
+    position: absolute;
+    top: 2px; right: 24px;
+    padding: 3px 14px 3px 10px;
+    border-radius: 20px;
+    background: rgba(4, 15, 44, 0.88);
+    border: 1px solid var(--line);
+}
+
+/* a slider's row */
+/* hover and the pad's focus sit just outside the row, clear of its label and of a knob at either end */
+.prog .row::before {
+    content: '';
+    position: absolute;
+    left: -22px; right: -22px; top: -8px; bottom: -2px;
+    border-radius: 12px;
+    border: 3px solid transparent;
+}
+.prog .row.hover::before { background: rgba(255, 255, 255, 0.045); }
+.prog .row.focus::before { border-color: var(--power); background: rgba(255, 210, 0, 0.06); }
+.prog .rlabel {
+    left: 0; top: 2px;
+    font: 600 24px/1 'Rajdhani', sans-serif;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    color: var(--text);
+}
+.prog .rvalue {
+    right: 0; top: -2px;
+    font: 700 32px/1 'Rajdhani', sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--power);
+}
+.prog .rvalue.zero { color: var(--mid); }
+.prog .rtrack {
+    left: 0; right: 0;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 2px solid rgba(255, 255, 255, 0.14);
+}
+/* a notch, the fill and the knob are placed at the track's middle line, half of each above it */
+.prog .rnotch {
+    width: 2px; height: 8px;
+    margin: -4px 0 0 -1px;
+    background: rgba(255, 255, 255, 0.28);
+}
+.prog .rnotch.mid { width: 3px; height: 30px; margin: -15px 0 0 -1.5px; background: rgba(255, 255, 255, 0.6); }
+.prog .rfill { height: 8px; margin-top: -4px; border-radius: 6px; background: var(--power); opacity: 0.85; }
+.prog .rknob {
+    width: 30px; height: 30px;
+    margin: -15px 0 0 -15px;
+    border-radius: 50%;
+    background: var(--text);
+    border: 4px solid var(--power);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.prog .row.hover .rknob { background: #ffffff; box-shadow: 0 0 0 5px rgba(255, 210, 0, 0.25), 0 2px 8px rgba(0, 0, 0, 0.5); }
+.prog .row.pressed .rknob { background: #c9d2ea; transform: scale(1.12); }
+.prog .rend {
+    font: 500 15px/1 'Inter', sans-serif;
+    color: var(--mid);
+    white-space: nowrap;
+}
+.prog .rend.r { text-align: right; }
+.prog .rwhy {
+    right: 0; top: 4px;
+    display: none;
+    font: 700 18px/1 'Rajdhani', sans-serif;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    padding: 5px 10px 3px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--mid);
+}
+.prog .row.off .rlabel, .prog .row.off .rtrack, .prog .row.off .rknob,
+.prog .row.off .rfill, .prog .row.off .rend { opacity: 0.3; }
+.prog .row.off .rvalue { display: none; }
+.prog .row.off .rwhy { display: block; }
+
+/* the right-hand side: the preview, the net gain and its line */
+.prog .panel {
+    border-radius: 10px;
+    background: rgba(4, 15, 44, 0.75);
+    border: 2px solid rgba(255, 255, 255, 0.12);
+}
+.prog .meter { padding: 0; }
+.prog .mhead { display: flex; align-items: baseline; justify-content: space-between; height: 28px; }
+.prog .mlabel {
+    font: 600 18px/1 'Rajdhani', sans-serif;
+    letter-spacing: 3px;
+    color: var(--mid);
+}
+.prog .mfig {
+    font: 700 24px/1 'Rajdhani', sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+.prog .mbar {
+    position: relative;
+    height: 26px;
+    margin-top: 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+}
+.prog .mfill { position: absolute; top: 0; bottom: 0; background: #2fd27a; }
+.prog .mfill.neg { background: var(--mid); }
+.prog .mzero { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(255, 255, 255, 0.55); }
+.prog .mlimit { position: absolute; top: -2px; bottom: -2px; width: 4px; margin-left: -2px; background: var(--power); }
+.prog .meter.over .mfill { background: #ff2d3d; }
+.prog .meter.over .mfig { color: #ff5a66; }
+/* what the tune changes, a line each: the figure, and its change (green better, red worse) */
+.prog .tchanges { display: flex; flex-direction: column; justify-content: flex-start; padding-top: 2px; overflow: hidden; }
+.prog .chg {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    height: 25px;
+    font: 600 19px/25px 'Rajdhani', sans-serif;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.prog .chg .clabel { letter-spacing: 1px; color: var(--mid); }
+.prog .chg .ctext { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+.prog .chg.good .ctext { color: #2fd27a; }
+.prog .chg.bad .ctext { color: #ff5a66; }
+.prog .tstatus {
+    font: 600 20px/28px 'Rajdhani', sans-serif;
+    letter-spacing: 1px;
+    color: var(--mid);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.prog .tstatus.over { color: #ff5a66; }
+.prog .tstatus.ok { color: #2fd27a; }
+
+/* the buttons */
+.prog .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+    font: 700 24px/1 'Rajdhani', sans-serif;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.1);
+    border: 2px solid rgba(255, 255, 255, 0.18);
+}
+.prog .btn.run { background: var(--torque); border-color: #6cc8f5; color: #03162a; }
+.prog .btn.write { background: var(--power); border-color: #ffe466; color: #131313; }
+.prog .btn.hover { filter: brightness(1.18); }
+.prog .btn.pressed { filter: brightness(0.78); transform: translateY(2px); }
+.prog .btn.focus { box-shadow: 0 0 0 3px var(--text), 0 0 0 7px var(--power); }
+.prog .btn.off { opacity: 0.32; filter: none; transform: none; }
+
+/* the operator's pointer: an arrow for a mouse */
+.prog .cursor {
+    position: absolute;
+    left: 0; top: 0;
+    width: 30px; height: 36px;
+    display: none;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+}
+/* and on a pad, whip's circle (whip_core css/pad-cursor.css), sized for this screen as the camera frames it; it
+   tightens over something it can press */
+.prog .pcursor {
+    position: absolute;
+    left: 0; top: 0;
+    width: 0; height: 0;
+    display: none;
+    pointer-events: none;
+}
+.prog .pring {
+    position: absolute;
+    left: -16px; top: -16px;
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.93);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 12px rgba(0, 0, 0, 0.45);
+    transition: transform 0.12s ease-out, background 0.12s ease-out;
+}
+.prog .pring::after {
+    content: '';
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 5px; height: 5px;
+    margin: -2.5px 0 0 -2.5px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.93);
+}
+.prog .pcursor.over .pring { transform: scale(0.78); background: rgba(255, 255, 255, 0.12); }
+</style>
+</head>
+<body>
+<template id="screen">
+<div class="screen">
+    <div class="side">
+        <div class="head">
+            <div class="title">DYNO</div>
+            <div class="state">READY</div>
+        </div>
+        <div class="tile power">
+            <div class="label l1">Power</div>
+            <div class="value"><span class="hp">0</span><small class="u1">hp</small></div>
+            <div class="at hpAt"></div>
+            <div class="nitrous">NITROUS</div>
+        </div>
+        <div class="tile torque">
+            <div class="label l2">Torque</div>
+            <div class="value"><span class="tq">0</span><small class="u2">lb-ft</small></div>
+            <div class="at tqAt"></div>
+        </div>
+        <div class="tile boost off">
+            <div class="label l3">Boost</div>
+            <div class="value"><span class="psi">0.0</span><small class="u3">psi</small></div>
+            <div class="at psiAt"></div>
+        </div>
+        <div class="foot">
+            <div class="rpm"><span class="rpmValue">0</span><small class="rpmUnit">rpm</small></div>
+            <div class="gear"></div>
+        </div>
+    </div>
+    <div class="graph"><canvas class="plot" width="928" height="720"></canvas><div class="hintrow rhints"></div></div>
+</div>
+</template>
+<template id="tune">
+<div class="prog">
+    <div class="abs appbar">
+        <span class="aname"><span class="atitle">WHIPLASH <b>ECU</b> TUNER</span><span class="acar"></span></span>
+        <span class="hintrow thints"></span>
+    </div>
+    <div class="rows"></div>
+    <div class="abs panel tgraph"><canvas class="tplot"></canvas></div>
+    <div class="abs meter">
+        <div class="mhead"><span class="mlabel">POINTS</span><span class="mfig"></span></div>
+        <div class="mbar"><div class="mfill"></div><div class="mzero"></div><div class="mlimit"></div></div>
+    </div>
+    <div class="abs tchanges"></div>
+    <div class="abs tstatus"></div>
+    <div class="abs btn reset">Reset</div>
+    <div class="abs btn exit">Exit</div>
+    <div class="abs btn run">Run pull</div>
+    <div class="abs btn write">Write to ECU</div>
+    <div class="pcursor"><div class="pring"></div></div>
+    <svg class="cursor" viewBox="0 0 30 36"><path d="M3 2 L3 29 L10 22.5 L14.5 33 L19.5 31 L15 20.5 L24.5 20.5 Z" fill="#ffffff" stroke="#040f2c" stroke-width="2.4" stroke-linejoin="round"/></svg>
+</div>
+</template>
+<template id="lmb">
+<svg class="mouse" viewBox="0 0 26 38" aria-hidden="true">
+    <path class="lit" d="M13 2.8 H10 A7.2 7.2 0 0 0 2.8 10 V16.4 H13 Z"/>
+    <rect class="line" x="2.8" y="2.8" width="20.4" height="32.4" rx="10.2"/>
+    <path class="line" d="M13 2.8 V6.6 M13 14.6 V16.4 M2.8 16.4 H23.2"/>
+    <rect class="line" x="11" y="6.6" width="4" height="8" rx="2"/>
+</svg>
+</template>
+<div class="cell c0"></div>
+<div class="cell c1"></div>
+<div class="cell c2"></div>
+<script src="screen.js"></script>
+</body>
+</html>

@@ -17,6 +17,29 @@ function AutosDrivenCar()
     return nil
 end
 
+--- A game yes/no as a boolean: a BOOL native answers 1 or false, never true. For every client file loaded after this one.
+---@return boolean
+function AutosYes(v) return v == true or v == 1 end
+
+--- One of a car's handling figures (CHandlingData), as the car has it on this game now.
+---@param veh number
+---@param field string
+---@return number
+function AutosHandling(veh, field)
+    return GetVehicleHandlingFloat(veh, 'CHandlingData', field)
+end
+
+--- Network control of a car, through whip_core: true at once when this game has it. Waits otherwise.
+---@async
+---@param veh number
+---@param attempts integer
+---@param wait integer  ms for each
+---@return boolean
+function AutosTakeControl(veh, attempts, wait)
+    if NetworkHasControlOfEntity(veh) then return true end
+    return Whip.core:TakeVehicleControl({ entity = veh }, { attempts = attempts, wait = wait }) == true
+end
+
 local STANCE = Config.Tuning.Stance
 
 -- Engine sound
@@ -116,13 +139,22 @@ local function captureDefaults(entity)
     return d
 end
 
+-- The dyno's drop of a car's drawn ride height (TuningRideDrop): a car hung with its weight taken away lets its wheels
+-- down to the end of their travel, so while it hangs it is drawn lower by as much, keeping its wheels where its weight
+-- had them. On top of a stance's own height; a car with no stance has it on its own height.
+local _rideDrop = {}      -- [entity] = metres
+local _rideBase = {}      -- [entity] = its own ride height, for a car with no stance
+local _rideWant = {}      -- [entity] = the ride height it is drawn at with the drop
+
 --- A stance in slider units, converted to what the natives want for this car.
 local function nativeStance(entity, s)
     local d = captureDefaults(entity)
+    local drop = _rideDrop[entity] or 0.0
     local n = {
-        -- Drawn ride height (negative raises), unless height is physical (applyRaise) — never both.
-        height = STANCE.PhysicalHeight and d.height or (d.height - (s.height or 0) / 100.0),
-        heightDrawn = not STANCE.PhysicalHeight and (s.height or 0) ~= 0,
+        -- Drawn ride height (positive lowers), unless height is physical (applyRaise) — never both. The dyno's drop
+        -- is on top of either.
+        height = (STANCE.PhysicalHeight and d.height or (d.height - (s.height or 0) / 100.0)) + drop,
+        heightDrawn = (not STANCE.PhysicalHeight and (s.height or 0) ~= 0) or drop ~= 0.0,
         widthPct = s.width or 100, sizePct = s.size or 100, wheelCount = d.wheels,
         travel = TuningTravelFactor(s.height),
         wheels = {},
@@ -461,7 +493,8 @@ end
 --- Drops cars that no longer exist (handles get reused). onLost normally does this; this catches the rest.
 local function forgetGone()
     for _, t in ipairs({ _defaults, _stanced, _stancePreview, _soundPreview, _revPreview, _engines, _forcedSound,
-                         _follow, _quiet, _handlingCamber, _rims, _driveOrig, _stanceSaved, _driveSaved }) do
+                         _follow, _quiet, _handlingCamber, _rims, _driveOrig, _stanceSaved, _driveSaved,
+                         _rideDrop, _rideBase, _rideWant }) do
         for entity in pairs(t) do
             if not DoesEntityExist(entity) then t[entity] = nil end
         end
@@ -557,6 +590,47 @@ local function watchSeatChange(entity)
 end
 AddEventHandler('whip_core:vehicle:entered', function(d) if type(d) == 'table' then watchSeatChange(d.entity) end end)
 AddEventHandler('whip_core:vehicle:exited', function(d) if type(d) == 'table' then watchSeatChange(d.entity) end end)
+
+--- A car's drawn ride height lowered by `metres` on top of its own or its stance's, for as long as the dyno hangs it
+--- (client/dyno.lua); nil or 0 gives it back. Lowered, a hung car's wheels sit that much higher in it.
+---@param entity number
+---@param metres number|nil
+function TuningRideDrop(entity, metres)
+    local drop = (type(metres) == 'number' and metres ~= 0) and metres or nil
+    if not DoesEntityExist(entity) then
+        _rideDrop[entity], _rideBase[entity], _rideWant[entity] = nil, nil, nil
+        return
+    end
+    _rideDrop[entity] = drop
+    local s, want = stanceFor(entity), nil
+    if s then
+        _rideBase[entity] = nil
+        want = nativeStance(entity, s).height       -- the drop is in it
+        local n = _drawn[entity]
+        if n then n.height, n.heightDrawn = want, n.heightDrawn or drop ~= nil end
+    else
+        local base = _rideBase[entity] or GetVehicleSuspensionHeight(entity)
+        want = base + (drop or 0.0)
+        _rideBase[entity] = drop and base or nil
+    end
+    _rideWant[entity] = drop and want or nil
+    if math.abs(GetVehicleSuspensionHeight(entity) - want) > 0.0005 then SetVehicleSuspensionHeight(entity, want + 0.0) end
+end
+
+--- How far the dyno has a car's ride height lowered now: metres, 0 for none.
+---@param entity number
+---@return number
+function TuningRideDropOf(entity)
+    return _rideDrop[entity] or 0.0
+end
+
+--- The dyno's drop put back the frame GTA resets a car's ride height (it does when the car's gearbox is rebuilt). Two
+--- natives: asked every frame a car hangs.
+---@param entity number
+function TuningRideKeep(entity)
+    local want = _rideWant[entity]
+    if want and math.abs(GetVehicleSuspensionHeight(entity) - want) > 0.0005 then SetVehicleSuspensionHeight(entity, want + 0.0) end
+end
 
 --- Switches how camber is drawn, redrawing every stanced car.
 ---@param mode string  'handling' | 'follow'
@@ -658,16 +732,39 @@ end
 -- The shop's engine list
 
 --- { model, label, class, hp, torque, soundOnly } per engine, fetched once from the server, and again
---- after the hidden or sound-only classes change in /whip.
+--- after the hidden or sound-only classes change in /whip. The server works out hp; torque is added here.
 local _engineList = nil
 Whip.onConfigChanged('Tuning.HiddenEngineClasses', function() _engineList = nil end)
+Whip.onConfigChanged('Tuning.HiddenEngines', function() _engineList = nil end)
 Whip.onConfigChanged('Tuning.SoundOnlyEngineClasses', function() _engineList = nil end)
 
+-- An engine's torque as the dyno reads it (Dyno.peakTorque): lb-ft at its power's peak (server/engines.lua), by the
+-- engine's own rev range (whip_core's, as its dial has it; Dyno.LIMITER_RPM when whip_core cannot say).
+local TORQUE_BATCH = 100        -- engines worked out between frames (each asks whip_core once)
+
+---@async
+local function addTorque(list)
+    local ranges = Whip.has('GetEngineRevRange')
+    for i, e in ipairs(list) do
+        local limiter = Dyno.LIMITER_RPM
+        if ranges and type(e.model) == 'string' then
+            local range = Whip.core:GetEngineRevRange(e.model)     -- a local first: false or a table
+            if type(range) == 'table' and type(range.max) == 'number' and range.max > 0 then limiter = range.max * 1000 end
+        end
+        e.torque = type(e.hp) == 'number' and math.floor(Dyno.peakTorque(e.hp, limiter) + 0.5) or nil
+        if i % TORQUE_BATCH == 0 then Wait(0) end
+    end
+end
+
 --- The engine list, fetched the first time. Waits on the server; Session.open may.
+---@async
 function Tuning.engineList()
     if _engineList then return _engineList end
     local list = Whip.core:Callback('whip_autos:engineList')
-    if type(list) == 'table' and #list > 0 then _engineList = list end
+    if type(list) == 'table' and #list > 0 then
+        addTorque(list)
+        _engineList = list
+    end
     return _engineList
 end
 
@@ -866,8 +963,8 @@ end
 
 Whip.register(RegisterWithWhip)
 
--- Limits changed in /whip: cars in view are cleaned against the new limits, and the driven car gets its setup and
--- engine layers again.
+-- Limits changed in /whip: cars in view are cleaned against the new limits, and the driven car gets its setup layer
+-- again.
 
 Whip.onConfigChanged('Tuning.Stance', function()
     for entity, value in pairs(_stanceSaved) do _stanced[entity] = TuningCleanStance(value) end
@@ -888,16 +985,6 @@ Whip.onConfigChanged('Tuning.Setup', function()
         exports.whip_core:ClearVehicleHandlingLayer('setup')
     end
 end)
-
-local function reapplyEngine()
-    local veh = AutosDrivenCar()
-    local value = veh and exports.whip_core:GetVehicleData({ entity = veh }, TUNING_ENGINE_KEY)
-    if not veh or type(value) ~= 'table' then return end
-    local set = TuningEngineSet(value, GetVehicleHandlingFloat(veh, 'CHandlingData', 'fMass'))
-    if set then exports.whip_core:SetVehicleHandlingLayer({ entity = veh }, 'engine', { set = set }) end
-end
-Whip.onConfigChanged('Tuning.MinDriveForce', reapplyEngine)
-Whip.onConfigChanged('Tuning.MaxDriveForce', reapplyEngine)
 
 -- This resource stopping (whip_core stopping stops it first): the looks, sounds and drivetrains go back; whip_core
 -- puts its handling layers back itself.
