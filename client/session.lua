@@ -171,7 +171,7 @@ function Session.open(opts)
     blockShopControls()
 
     Session.applyCameraChoice()   -- the standard camera or the part shots, before the camera starts
-    Cam.start(veh, Config.Camera.default)
+    Cam.start(veh, Config.Camera.default, order)
     startLoops()
     return true
 end

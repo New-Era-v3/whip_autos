@@ -115,6 +115,40 @@ local function resolveFraming(name)
     return Config.Camera.framings[name]
 end
 
+--- A mechanic's visit stands in a service bay, not on Whiplash's own floor: the default shot looks for a free side there (freeShot).
+local seekFree = false
+
+--- The default shot turned to the first side with a free line to the car, nearest to the yaw wanted; boxed in all round,
+--- the side with the most room, moved in. Three lines at roof height (the middle and both flanks), and a metre of room
+--- behind the camera: shelves often have no collision, but the wall they stand against does.
+---@param keep number|nil  the distance to keep (the car's own fit for each side otherwise)
+---@return number yaw, number dist, number fitDist
+local function freeShot(f, want, keep)
+    local ROOM, FLANK = 1.0, 0.8
+    local p, h = GetEntityCoords(target), GetEntityHeading(target)
+    local aim = vector3(localToWorld(p.x, p.y, p.z, h, tAimR, tAimF, tAimU))
+    local pts, centre = BoxFit.corners(target)
+    local best
+    for i = 0, 11 do   -- 0, +30, -30, +60, -60 ... 180
+        local y = wrap180(want + (i % 2 == 0 and -30.0 or 30.0) * ((i + 1) // 2))
+        local right, up, fwd = BoxFit.basis(h, y, tPitch)
+        local fit = BoxFit.fitDistance(pts, centre, tFov, right, up, fwd)
+        local full = keep or math.max(fit * (f.distRatio or 1.0), 0.6)
+        local free = full + ROOM
+        for side = -1, 1 do
+            local from = aim + right * (side * FLANK)
+            local to = from - fwd * (full + ROOM)
+            local _, hit, at = GetShapeTestResult(StartExpensiveSynchronousShapeTestLosProbe(
+                from.x, from.y, from.z, to.x, to.y, to.z, 1 + 16, target, 7))   -- the map and objects
+            if hit == 1 or hit == true then free = math.min(free, #(at - from)) end
+        end
+        local d = math.min(full, free - ROOM)
+        if not best or d / full > best.share then best = { yaw = y, dist = d, fit = fit, share = d / full } end
+        if d >= full then break end
+    end
+    return best.yaw, math.max(best.dist, math.min(best.fit * 0.6, keep or best.fit)), best.fit
+end
+
 --- Points the rig at a framing table, resolving everything that depends on the car's size.
 local function applyFramingTable(f)
     if not f then return end
@@ -133,6 +167,7 @@ local function applyFramingTable(f)
         local right, up, fwd = BoxFit.basis(GetEntityHeading(target), tYaw, tPitch)
         fitDist = BoxFit.fitDistance(pts, centre, tFov, right, up, fwd)
         tDist   = math.max(fitDist * (f.distRatio or 1.0), 0.6)
+        if seekFree and f == resolveFraming(Config.Camera.default) then tYaw, tDist, fitDist = freeShot(f, tYaw) end
     end
 
     idle = 0.0
@@ -152,7 +187,11 @@ local function applyShiftYaw()
     local C = Config.Camera
     if standard then return end
     if not C.shiftedYaw or framingName ~= C.default or not shiftOpen() then return end
-    tYaw = wrap180(C.shiftedYaw)
+    if seekFree then
+        tYaw, tDist = freeShot(resolveFraming(C.default), C.shiftedYaw, tDist)
+    else
+        tYaw = wrap180(C.shiftedYaw)
+    end
 end
 
 local function applyFraming(name)
@@ -225,10 +264,11 @@ function Cam.onInputChange(fn)
 end
 
 --- Frames this vehicle, blending in from the gameplay camera.
-function Cam.start(veh, framing)
+---@param freeSide boolean|nil  the default shot takes a side nothing stands in front of (a mechanic's bay)
+function Cam.start(veh, framing, freeSide)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
 
-    target, active = veh, true
+    target, active, seekFree = veh, true, freeSide == true
     applyFraming(framing or Config.Camera.default)
 
     -- The framing snaps; only the camera pose blends.
@@ -403,7 +443,7 @@ runLoop = function(turn)
             local cx, cy, cz = localToWorld(lx, ly, lz, h, 0.0, -horiz, vert)
 
             -- No collision avoidance: the camera goes exactly where the framing says. If a framing
-            -- clips the building, change the framing.
+            -- clips the building, change the framing. (A mechanic's visit picks its side beforehand: freeShot.)
             local cpitch, cyaw = rotFromDir(lx - cx, ly - cy, lz - cz)
 
             -- The composition nudge turns the view, not the position.
