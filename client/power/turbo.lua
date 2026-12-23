@@ -2,31 +2,30 @@
 -- whip_autos power — turbo (client)
 -- ============================================
 --
--- The boost simulation while this player drives a car with a turbo. A turbo is a stage bought at Whiplash (the car's
--- turbo data, TUNING_TURBO_KEY: { psi }), and each stage has its own full boost, spool time and torque
+-- The boost simulation while this player drives a car with a turbo. A turbo is bought at Whiplash and tuned on an ECU
+-- (the car's turbo data, TUNING_TURBO_KEY: { psi }), and each psi has its own full boost, spool time and torque
 -- (PowerTurbo.stage, from Config.Turbo): a 5 psi turbo builds in about a second, a 30 psi one in five, for more power.
 -- Boost is asked of PowerHandling as torque only (client/power/handling.lua), so top speed is the physics'. The
 -- throttle (load) sets the target; revs only set how fast it spools, so load alone builds boost, just slower. Lifting
--- off dumps it, easing off trims it, a gear change purges part.
+-- off dumps it, easing off trims it, a gear change purges part. The throttle is the pedal that drives the car: the
+-- accelerate control, or in reverse the brake control.
 
--- The numbers to tune (the stages, torque per psi, spool times, how much a gear change dumps) are Config.Turbo, read
+-- The numbers to tune (the psi range, torque per psi, spool times, how much a gear change dumps) are Config.Turbo, read
 -- through PowerTurbo (shared/power.lua): the server's cap on boost follows the same numbers. The ones below shape how
 -- it feels.
 local BOOST_MAX  = PowerTurbo.MAX
 local BOOST_IDLE = PowerTurbo.IDLE
 
---- Spool rate: the stage's spoolPeak × the throttle × (SPOOL_FLOOR + the rest × revs²), GTA rpm being
---- 0.2 at idle and 1.0 at the limiter. So about six times slower at idle than at the limiter.
-local SPOOL_FLOOR = 0.12
-
---- Lifting off: the blow-off valve dumps the lot in a third of a second.
-local BLOWOFF_RATE = BOOST_MAX / 0.3
-
---- Easing off (throttle down, but less): the wastegate trims boost to the new target.
-local SETTLE_RATE = BOOST_MAX / 1.0
+--- Spool rate: the stage's spoolPeak × the throttle × (SPOOL_FLOOR + the rest × revs²). Lifting off, the blow-off
+--- valve dumps the lot; easing off (throttle down, but less), the wastegate trims boost to the new target. The dyno
+--- builds and loses boost the same way (shared/power.lua PowerTurbo, shared/dyno.lua).
+local SPOOL_FLOOR = PowerTurbo.SPOOL_FLOOR
+local BLOWOFF_RATE = BOOST_MAX / PowerTurbo.BLOWOFF_S
+local SETTLE_RATE = BOOST_MAX / PowerTurbo.SETTLE_S
 
 --- A foot this far down or less is off the throttle.
 local THROTTLE_OFF = 0.05
+local ACCELERATE, BRAKE = 71, 72     -- INPUT_VEH_ACCELERATE, INPUT_VEH_BRAKE: the triggers, 0 to 1
 
 --- Shift length is measured, not taken from the clutch (GTA's clutch time is far longer than the car
 --- really shifts): the next shift the same way on this car purges over the last one's time. The first
@@ -66,7 +65,7 @@ local lastSentLevel = -1
 --- The level at rest. simulate skips ticks only once this has been reported.
 local IDLE_LEVEL = math.floor(BOOST_IDLE + 0.5)
 
---- This car's stage (PowerTurbo.stage) and when it was last read; nil when it has none that is sold.
+--- This car's stage (PowerTurbo.stage) and when it was last read; nil when it has none inside the range.
 local stage, stageReadAt = nil, -STAGE_READ_MS
 
 --- The shift being watched: the gear last seen, whether a shift is under way, and its purge: rate
@@ -92,7 +91,8 @@ local function reset()
     stage, stageReadAt = nil, -STAGE_READ_MS
 end
 
---- The car's stage, read again every STAGE_READ_MS. `{ entity = veh }`: a bare number is a vehicleId on whip's exports.
+--- The car's stage (its turbo data's psi, which an ECU's boost slider sets), read again every STAGE_READ_MS.
+--- `{ entity = veh }`: a bare number is a vehicleId on whip's exports.
 local function stageOf(veh)
     local now = GetGameTimer()
     if now - stageReadAt >= STAGE_READ_MS then
@@ -163,7 +163,7 @@ end
 --- One step of boost.
 ---@param dt number  real seconds since the last tick, clamped by whip_core
 local function simulate(veh, dt)
-    -- No stage that is sold (taken out of Config.Turbo.Stages): no boost and no torque, the gauge at rest.
+    -- No turbo inside the range (Config.Turbo.MinPsi..MaxPsi): no boost and no torque, the gauge at rest.
     local s = stageOf(veh)
     if not s then
         if boost > BOOST_IDLE or lastSentLevel ~= IDLE_LEVEL then
@@ -177,7 +177,8 @@ local function simulate(veh, dt)
 
     -- The control, not a vehicle native: this runs only for the local driver. `dt`, not GetFrameTime:
     -- that is one rendered frame, and would spool ~12x too slowly at this cadence.
-    local throttle = GetControlNormal(0, 71)   -- INPUT_VEH_ACCELERATE
+    -- In reverse (GTA's gear 0, with or without the gearbox computer) the brake drives the car, and accelerate brakes.
+    local throttle = GetControlNormal(0, GetVehicleCurrentGear(veh) < 1 and BRAKE or ACCELERATE)
 
     -- At rest, foot off, idle already reported: nothing would change.
     if boost <= BOOST_IDLE and throttle <= 0.01 and lastSentLevel == IDLE_LEVEL then

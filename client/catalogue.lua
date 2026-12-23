@@ -97,23 +97,20 @@ local function listSlot(veh, def)
     }
 end
 
---- The Turbo (slot 18): Off, then every stage Whiplash sells (Config.Turbo.Stages), each at its own price. The car's
---- own is its turbo data (TUNING_TURBO_KEY), not GTA's part, which only goes on with it for the sound.
-local function turboSlot(veh, def)
-    local data = Whip.core:GetVehicleData({ entity = veh }, TUNING_TURBO_KEY)   -- (Catalogue.build: a visit opening)
-    local fitted = TuningTurboIndex(data)
-    local items = { { index = 0, name = 'Off', price = 0, fitted = fitted == 0 } }
-    for _, s in ipairs(PowerTurbo.stages or {}) do
-        items[#items + 1] = { index = s.index, name = ('%d psi'):format(s.psi), price = s.price, fitted = fitted == s.index }
-    end
-    return { key = tostring(def.id), slot = def.id, name = def.name, kind = 'list', items = items }
-end
-
---- A toggle slot (turbo, xenon) as a two-item list. GetNumVehicleMods reports 0 for toggles, so it is
---- always offered.
+--- An on/off slot as Off and On, On at the row's price. GetNumVehicleMods reports 0 for toggles, so it is always
+--- offered. A data part (ShopDataPart: the turbo, the ECU) is on when the car's data says it has one, not by GTA's
+--- part: the turbo's only goes on with it, for the sound.
+---@param veh number
+---@param def table  { id, name, price }: a Config.Toggles row, or a data part's row (its own price, ShopDataParts)
 local function toggleSlot(veh, def)
-    if def.id == 18 then return turboSlot(veh, def) end
-    local on = IsToggleModOn(veh, def.id) and true or false
+    local part = ShopDataPart(def.id)
+    local on
+    if part then
+        local data = Whip.core:GetVehicleData({ entity = veh }, part.key)   -- a local first: nil arrives as no value
+        on = part.has(data)
+    else
+        on = IsToggleModOn(veh, def.id) and true or false
+    end
     return {
         key   = tostring(def.id),
         slot  = def.id,
@@ -390,13 +387,22 @@ function Catalogue.build(veh)
             if cat then wheels[#wheels + 1] = cat end
         end
     end
-    -- Toggles go on the performance shelf, tyre smoke on the wheels one (as GTA's own shop has it), tint on the
-    -- cosmetics one.
+    -- The parts kept as the car's data (ShopDataParts) go on the shelf each names, after what is already there: the
+    -- turbo here, the ECU after the Tuning shelf's own categories below.
+    local function addDataParts(shelf, cats)
+        for _, part in ipairs(ShopDataParts()) do
+            local def = part.shelf == shelf and part.row()
+            if def then cats[#cats + 1] = toggleSlot(veh, def) end
+        end
+    end
+    -- Then the other toggles: tyre smoke on the wheels shelf (as GTA's own shop has it), xenons on the performance
+    -- one. Tint goes on the cosmetics one.
     local perf = out.performance or {}
+    addDataParts('performance', perf)
     for _, def in ipairs(Config.Toggles) do
         if def.id == 20 then
             wheels[#wheels + 1] = smokeSlot(veh, def)
-        else
+        elseif not ShopDataPart(def.id) then
             perf[#perf + 1] = def.id == 22 and xenonSlot(veh, def) or toggleSlot(veh, def)
         end
     end
@@ -494,14 +500,15 @@ function Catalogue.build(veh)
             items = {},
         }
     end
+    addDataParts('tuning', tuning)
     out.tuning = tuning
 
     return out
 end
 
 --- The shop without what only a car's owner may change (Config.WhoCanModify 'ownerTuning', ShopIsPerformance): the
---- Tuning shelf, and the Performance shelf's parts and turbo; its xenon lights are looks and stay. A shelf left empty
---- goes (the page skips it). The server refuses those slots too.
+--- Tuning shelf with its ECU, and the Performance shelf's parts and turbo; its xenon lights are looks and stay. A shelf
+--- left empty goes (the page skips it). The server refuses those slots too.
 ---@param cat table  Catalogue.build's
 ---@return table
 function Catalogue.looksOnly(cat)
@@ -546,7 +553,8 @@ end
 --- sees it — which is why every exit restores the stored look. Needs network control of the car
 --- (the session holds it).
 ---@param veh number
----@param slot number|string  mod slot id, 'tint', 'neon', 'neoncolor', or a paint target id
+---@param slot number|string  mod slot id, 'tint', 'neon', 'neoncolor', or a paint target id (never a part with nothing
+---                           on the car: ShopDataOnly)
 ---@param index number
 ---@param wheelType number|nil  which wheel range `index` refers to; wheels only
 function Catalogue.apply(veh, slot, index, wheelType)
@@ -603,14 +611,9 @@ function Catalogue.apply(veh, slot, index, wheelType)
         return true
     end
 
-    -- The Turbo: any stage puts GTA's part on, for its sound in the preview (turboSlot).
-    if slot == 18 then
-        ToggleVehicleMod(veh, 18, index >= 1)
-        return true
-    end
-
-    if TOGGLE_SLOTS[slot] then
-        ---@cast slot integer -- Config.Toggles are mod slots
+    -- A toggle, on (1) or off. The turbo's On puts GTA's own turbo part on, for its sound in the preview.
+    if TOGGLE_SLOTS[slot] or slot == PowerTurbo.GTA_SLOT then
+        ---@cast slot integer -- Config.Toggles are mod slots, as is the turbo's
         ToggleVehicleMod(veh, slot, index == 1)
         return true
     end

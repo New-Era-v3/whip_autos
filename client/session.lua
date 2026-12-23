@@ -38,6 +38,12 @@ local CONTROL_TICK_MS = 1000
 
 -- Calls into whip_core go through Whip.core (see fxmanifest.lua); opening waits on the server.
 
+--- How far a car is from the shop entry (Config.Shop.coords, whose w is a heading).
+local function fromEntry(veh)
+    local c = Config.Shop.coords
+    return #(GetEntityCoords(veh) - vector3(c.x, c.y, c.z))
+end
+
 --- Tells the player why their visit ended.
 local function notify(msg)
     Whip.core:Notify(msg, 'error')
@@ -66,14 +72,13 @@ function Session.revving() return frozen end
 
 -- Network control
 
---- Network control of the car through TakeVehicleControl; mod natives silently do nothing without it.
+--- Network control of the visit's car; mod natives silently do nothing without it.
 ---@param veh number
----@param attempts number|nil
+---@param attempts integer|nil
 ---@return boolean
 local function takeControl(veh, attempts)
     -- The world builder's copy is this game's own: nobody else has it to take.
-    if builder or NetworkHasControlOfEntity(veh) then return true end
-    return Whip.core:TakeVehicleControl({ entity = veh }, { attempts = attempts or 3, wait = 600 }) == true
+    return builder or AutosTakeControl(veh, attempts or 3, 600)
 end
 
 -- Opening and closing
@@ -88,6 +93,7 @@ function Session.catalogue() return catalogue end
 ---@return boolean ok, string|nil reason
 function Session.canEnter(anyPlace)
     if active then return false, 'You are already in Whiplash' end
+    if DynoRig and DynoRig.driving() then return false, 'A dyno run is under way' end   -- client/dyno.lua, loaded later
 
     local ped = PlayerPedId()
     local veh = GetVehiclePedIsIn(ped, false)
@@ -95,7 +101,7 @@ function Session.canEnter(anyPlace)
     if GetPedInVehicleSeat(veh, -1) ~= ped then return false, 'Only the driver can use Whiplash' end
 
     local shop = Config.Shop
-    if not anyPlace and #(GetEntityCoords(veh) - shop.coords) > shop.radius then
+    if not anyPlace and fromEntry(veh) > shop.radius then
         return false, 'Drive onto the shop floor first'
     end
 
@@ -235,6 +241,56 @@ function Session.takeLook()
     return s
 end
 
+-- Engine Swap's revs. A car held still takes its revs no higher than about a third from its own throttle (GTA stops
+-- them there with the car frozen), so while it is held they are set from the pedal each frame: up toward the limiter
+-- as quickly as the engine revs (fDriveInertia), bouncing off it, and back down to idle off the pedal. A frozen car's
+-- revs stay where they are set, and its sound follows them.
+local IDLE_REVS = 0.2
+local REV_UP, REV_DOWN = 1.8, 1.2      -- GTA revs a second: flat out at a drive inertia of 1, and off the pedal
+local LIMITER_DROP = 0.9               -- where the limiter cuts the revs back to
+local ACCELERATE = 71                  -- INPUT_VEH_ACCELERATE (the pad's right trigger, as far as it is pressed)
+
+local revLoop = false                  -- revWhileHeld's thread is running
+
+--- Sets the held car's revs from the pedal each frame, for as long as it is held (one thread, however many times
+--- the hold is asked for).
+---@param veh number
+local function revWhileHeld(veh)
+    if revLoop then return end
+    revLoop = true
+    CreateThread(function()
+        local ok, err = pcall(function()
+            local quick = tonumber(AutosHandling(veh, 'fDriveInertia')) or 1.0
+            quick = math.max(0.3, math.min(3.0, quick))
+            local r = math.max(IDLE_REVS, GetVehicleCurrentRpm(veh))
+            local last = GetGameTimer()
+            while frozen and veh == vehicle and DoesEntityExist(veh) do
+                local cost = WhipCost.start()   -- /whipcost
+                local now = GetGameTimer()
+                local dt = math.min(0.1, (now - last) / 1000.0)
+                last = now
+                if AutosYes(GetIsVehicleEngineRunning(veh)) then
+                    local pedal = GetControlNormal(0, ACCELERATE)
+                    local want = IDLE_REVS + (1.0 - IDLE_REVS) * pedal
+                    if r < want then
+                        r = math.min(want, r + REV_UP * quick * pedal * dt)
+                    else
+                        r = math.max(want, r - REV_DOWN * dt)
+                    end
+                    if r >= 1.0 then r = LIMITER_DROP end      -- on the limiter: cut back, and up again
+                    SetVehicleCurrentRpm(veh, r + 0.0)
+                else
+                    r = IDLE_REVS
+                end
+                WhipCost.stop('shop: Engine Swap revs from the pedal', cost)
+                Wait(0)
+            end
+        end)
+        revLoop = false
+        if not ok then print(('[whip_autos] Engine Swap revs stopped: %s'):format(tostring(err))) end
+    end)
+end
+
 --- Holds the car still for Engine Swap (so the throttle revs it), or lets it go. A frozen car's bonnet jumps, so
 --- letting go is immediate and holding waits until the bonnet has stopped, at most 1.5 s.
 ---@param want boolean
@@ -264,6 +320,7 @@ local function holdStill(want)
         FreezeEntityPosition(veh, true)
         frozen = true
         blockShopControls()   -- the throttle may rev it now
+        revWhileHeld(veh)
     end)
 end
 
@@ -380,6 +437,9 @@ function Session.preview(slot, index, wheelType, tune)
     -- A previewed repair would be a free repair.
     if SERVICES[slot] then return false end
 
+    -- A part kept only as the car's data (ShopDataOnly: the ECU): nothing to preview, and no control needed.
+    if ShopDataOnly(slot) then return true end
+
     -- Tuning previews are local (client/tuning.lua): no control needed.
     if TUNING_SLOTS[slot] then
         tune = type(tune) == 'table' and tune or {}
@@ -460,7 +520,7 @@ function Session.revertSlot(slot)
     -- Tuning: drop the preview; what the car has saved shows again.
     if slot == 'engine' then Tuning.previewEngine(vehicle, nil) return end
     if slot == 'stance' then Tuning.previewStance(vehicle, nil) return end
-    if slot == 'setup' or slot == 'drive' then return end   -- never previewed
+    if slot == 'setup' or slot == 'drive' or ShopDataOnly(slot) then return end   -- never previewed
 
     if slot == 'tint' then
         Catalogue.apply(vehicle, 'tint', originalProps.windowTint or 0)
@@ -476,8 +536,8 @@ function Session.revertSlot(slot)
     end
 
     -- Toggles are stored as named fields, not in `mods`.
-    if slot == 18 then
-        Catalogue.apply(vehicle, 18, originalProps.turbo and 1 or 0)
+    if slot == PowerTurbo.GTA_SLOT then
+        Catalogue.apply(vehicle, slot, originalProps.turbo and 1 or 0)
         return
     end
     if slot == 22 then
@@ -687,7 +747,7 @@ local function watchSession(turn)
         end
 
         -- Pushed or towed off the floor, with 8 m of margin. A /whiplash visit has no floor.
-        if not anywhere and #(GetEntityCoords(vehicle) - Config.Shop.coords) > Config.Shop.radius + 8.0 then
+        if not anywhere and fromEntry(vehicle) > Config.Shop.radius + 8.0 then
             notify('The vehicle left the shop floor')
             Session.close(false)
             return

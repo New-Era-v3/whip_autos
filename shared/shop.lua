@@ -11,7 +11,19 @@ SHOP_PAINT_PROP = {}
 
 --- The services (Repair): work done to the car rather than a part fitted to it. They sit in the
 --- basket like anything else, but there is nothing to preview, nothing to revert and no mod slot.
-SHOP_SERVICES = {}
+SHOP_SERVICES = { repair = true }
+
+--- The repair's price when config.lua has none (an older config.lua), so a repair never goes free.
+local REPAIR_PRICE = 1000
+
+--- The services on the counter, at their prices now (Config.RepairPrice, whole dollars inside the page's limits):
+--- { { id, name, desc, price } }.
+---@return table[]
+function ShopServices()
+    local price = tonumber(Config.RepairPrice)
+    price = (price and price == price) and math.floor(math.max(0, math.min(10000000, price))) or REPAIR_PRICE
+    return { { id = 'repair', name = 'Repair', desc = 'Panels, engine, tyres, and a wash with it.', price = price } }
+end
 
 --- Xenon Lights (slot 22) is a list: 0 is Off, and 1.. is on in Config.XenonColours.options[n]'s colour
 --- (GTA's colour number, 255 stock). 1 is Stock, so "on" from before the colours (1) still reads right.
@@ -31,7 +43,6 @@ SHOP_SMOKE_COLOUR = {}
 SHOP_NEON_COLOUR = {}
 
 local function buildPaintProps() refill(SHOP_PAINT_PROP, Config.PaintTargets, function(t, _, x) t[x.id] = x.prop end) end
-local function buildServices() refill(SHOP_SERVICES, Config.Services, function(t, _, x) t[x.id] = true end) end
 local function buildXenons() refill(SHOP_XENON_COLOUR, Config.XenonColours.options, function(t, i, x) t[i] = x.index end) end
 local function buildSmokes()
     refill(SHOP_SMOKE_COLOUR, Config.TyreSmokeColours.options, function(t, i, x) t[i] = { r = x.r, g = x.g, b = x.b } end)
@@ -40,12 +51,10 @@ local function buildNeons()
     refill(SHOP_NEON_COLOUR, Config.Neon.colours, function(t, i, x) t[i] = { r = x.r, g = x.g, b = x.b } end)
 end
 buildPaintProps()
-buildServices()
 buildXenons()
 buildSmokes()
 buildNeons()
 Whip.onConfigChanged('PaintTargets', buildPaintProps)
-Whip.onConfigChanged('Services', buildServices)
 Whip.onConfigChanged('XenonColours.options', buildXenons)
 Whip.onConfigChanged('TyreSmokeColours.options', buildSmokes)
 Whip.onConfigChanged('Neon.colours', buildNeons)
@@ -152,6 +161,109 @@ function ShopSmokeIndex(on, rgb)
     return 1
 end
 
+-- ============================================
+-- On/off parts kept as the car's data
+-- ============================================
+-- The turbo and the ECU are parts a car keeps as its own VehicleData, not in its look. Each is sold Off (0) or On (1)
+-- on its shelf: On writes a fresh one (`fit()`), Off clears it, and a car has one when `has(its data)`.
+-- An entry:
+--   slot     its basket slot: GTA's turbo mod slot for the turbo (PowerTurbo.GTA_SLOT), 'ecu' for the ECU
+--   shelf    the Config.Sections key of the shelf it is sold on: the turbo on Performance, the ECU on Tuning
+--   key      the VehicleData key it is kept under
+--   has      fun(data): boolean, does a car with this data have one?
+--   fit      fun(): table, a new one's data
+--   row      fun(): its row on the shelf { id, name, price }, nil when the shop does not sell it. The price is the
+--            part's own setting (partPrice), never a list's row
+--   gtaPart  GTA's own part in that mod slot goes on and off with it, in the look (the turbo's, for the sound). A part
+--            without one has nothing on the car to preview, put back or draw (ShopDataOnly).
+
+--- Does a car with this ECU_KEY data have an ECU? Its tune is a table; no data is no ECU.
+---@param data any  the car's ECU_KEY value
+---@return boolean
+function ShopHasEcu(data)
+    return type(data) == 'table'
+end
+
+--- A price's limits on the settings page (shared/settings.lua price).
+local PRICE_LIMITS = { min = 0, max = 10000000 }
+
+--- A data part's price ('Turbo.Price', 'Ecu.Price'): config.lua's or what an admin saved, whole dollars inside the
+--- page's limits. A config.lua without the setting gives `fallback` (config.lua's own default), not nothing: a part
+--- never goes free because its price is missing.
+---@param key string
+---@param fallback integer
+---@return integer
+local function partPrice(key, fallback)
+    return math.floor(PowerSetting(key, fallback, PRICE_LIMITS))
+end
+
+--- Made on first use: the keys and values the entries name are defined in files loaded after this one
+--- (shared/tuning.lua, power.lua and ecu.lua).
+local dataParts, dataPartOf = nil, {}
+
+--- The data parts, in the order their shelves list them.
+---@return table[]
+function ShopDataParts()
+    if not dataParts then
+        dataParts = {
+            { slot = PowerTurbo.GTA_SLOT, shelf = 'performance', key = TUNING_TURBO_KEY, gtaPart = true,
+              has = function(data) return TuningTurboStage(data) ~= nil end,
+              fit = function() return { psi = PowerTurbo.psi } end,
+              row = function()
+                  return { id = PowerTurbo.GTA_SLOT, name = 'Turbo', price = partPrice('Turbo.Price', 20000) }
+              end },
+            { slot = 'ecu', shelf = 'tuning', key = ECU_KEY,
+              has = ShopHasEcu,
+              fit = Ecu.stock,   -- every slider at the middle
+              row = function() return { id = 'ecu', name = 'ECU', price = partPrice('Ecu.Price', 25000) } end },
+        }
+        for _, part in ipairs(dataParts) do dataPartOf[part.slot] = part end
+    end
+    return dataParts
+end
+
+--- The data part a basket slot is, or nil.
+---@param slot any
+---@return table|nil
+function ShopDataPart(slot)
+    if not dataParts then ShopDataParts() end
+    return dataPartOf[slot]
+end
+
+--- Is this slot a data part with nothing of GTA's on the car (the ECU)? Nothing to preview, put back or draw, and
+--- nothing for the look.
+---@param slot any
+---@return boolean
+function ShopDataOnly(slot)
+    local part = ShopDataPart(slot)
+    return part ~= nil and not part.gtaPart
+end
+
+--- What a data part's line writes: { key, value }, a fresh one's data for On (1) and none for Off (0). nil when the
+--- slot is not a data part or the index is neither. A paid order (server/main.lua) and a Director car's look
+--- (server/look.lua) both fit one with it.
+---@param slot any
+---@param index any
+---@return table|nil change
+function ShopDataChange(slot, index)
+    local part = ShopDataPart(slot)
+    if not part or (index ~= 0 and index ~= 1) then return nil end
+    return { key = part.key, value = index == 1 and part.fit() or nil }
+end
+
+--- Which data parts a car has now: { [slot] = true|false }, for ShopFitted. Asks whip_core for the car's data, so it is
+--- for a handler whip_core runs (the purchase, a Director card's start).
+---@param vehicle any  a vehicleId
+---@return table fitted
+function ShopDataFitted(vehicle)
+    local fitted = {}
+    for _, part in ipairs(ShopDataParts()) do
+        local data = exports.whip_core:GetVehicleData(vehicle, part.key)   -- a local first: nil arrives as no value
+        fitted[part.slot] = part.has(data)
+    end
+    return fitted
+end
+
 --- The Performance shelf's parts (Config.Performance: engine, brakes, transmission, suspension, armour) by mod slot.
 local PERFORMANCE_SLOT = {}
 local function buildPerformance() refill(PERFORMANCE_SLOT, Config.Performance, function(t, _, x) t[x.id] = true end) end
@@ -159,12 +271,12 @@ buildPerformance()
 Whip.onConfigChanged('Performance', buildPerformance)
 
 --- Is this slot performance or tuning: what only a car's owner may change under Config.WhoCanModify 'ownerTuning'?
---- The Performance shelf's parts and the turbo (18), and the Tuning shelf (engine swap, stance, handling, drivetrain).
---- Xenon lights sit on the Performance shelf but are looks.
+--- The Performance shelf's parts, the data parts (the turbo and the ECU: ShopDataPart), and the Tuning shelf (engine
+--- swap, stance, handling, drivetrain). Xenon lights sit on the Performance shelf but are looks.
 ---@param slot any
 ---@return boolean
 function ShopIsPerformance(slot)
-    return slot == 18 or PERFORMANCE_SLOT[slot] == true or TUNING_SLOTS[slot] == true
+    return ShopDataPart(slot) ~= nil or PERFORMANCE_SLOT[slot] == true or TUNING_SLOTS[slot] == true
 end
 
 --- What this player may change on this car, by Config.WhoCanModify: 'all', 'looks' (no performance or tuning), or
@@ -184,16 +296,19 @@ end
 --- The Window Tint entry that is Stock (Config.WindowTints): a car whose record names no tint has it.
 local STOCK_TINT = 4
 
---- Does a car's stored look already have this part? The shop does not sell it again (server/main.lua), and a Director
---- goal that asks for it is met from the start (shared/goals.lua ShopGoal.propsMeet): one test, so a goal never asks for
---- what the shop will not sell. A mod slot or tint the record does not mention is stock.
+--- Does a car already have this part: in its stored look, or (a data part) in its data? The shop does not sell it again
+--- (server/main.lua), and a Director goal that asks for it is met from the start (shared/goals.lua ShopGoal.propsMeet):
+--- one test, so a goal never asks for what the shop will not sell. A mod slot or tint the record does not mention is
+--- stock.
 ---@param props table|nil  the car's stored appearance
 ---@param line table  { slot, index, wheelType? }
----@param turboIndex number|nil  the car's turbo stage (TuningTurboIndex: its data, not its look; 0 for none)
+---@param fitted table|nil  { [slot] = true|false }: the data parts the car has (ShopDataFitted: its data, not its
+---                         look); one it does not name is not fitted
 ---@return boolean
-function ShopFitted(props, line, turboIndex)
+function ShopFitted(props, line, fitted)
     local slot, index = line.slot, line.index
-    if slot == 18 then return (turboIndex or 0) == index end
+    -- A data part (the turbo, the ECU): On (1) is fitted when the car has one, Off (0) when it has none
+    if ShopDataPart(slot) then return (type(fitted) == 'table' and fitted[slot] == true) == (index == 1) end
     if type(props) ~= 'table' then return false end
 
     -- A repair can always be bought.

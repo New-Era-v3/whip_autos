@@ -55,7 +55,8 @@ end
 --- The palette and engine list go to the page once; the page keeps them for later visits. A change to
 --- either in /whip sends them again on the next visit.
 local listsSent = false
-for _, path in ipairs({ 'Colours', 'PaintFamilies', 'Tuning.HiddenEngineClasses', 'Tuning.SoundOnlyEngineClasses' }) do
+for _, path in ipairs({ 'Colours', 'PaintFamilies', 'Tuning.HiddenEngineClasses', 'Tuning.HiddenEngines',
+                        'Tuning.SoundOnlyEngineClasses' }) do
     Whip.onConfigChanged(path, function() listsSent = false end)
 end
 
@@ -72,7 +73,7 @@ local function show()
         basket    = Goals.dress(Session.basket()),
         order     = Session.isOrder(),     -- a mechanic's visit: the basket goes to a work order
         -- Repair: the same for every car. A mechanic repairs by hand.
-        services  = Session.isOrder() and {} or Config.Services,
+        services  = Session.isOrder() and {} or ShopServices(),
         job       = Goals.model(),      -- a Director goal's checklist (client/director.lua), or none
         builder   = Session.isBuilder(),   -- setting how a Director car spawns (client/look.lua): Save, not pay
         standardCam = Session.standardCamera(),   -- the Standard camera button's state
@@ -156,6 +157,17 @@ local function cb(name, fn)
     end)
 end
 
+--- The settings preview (html/settings.html) asks for what the page's values do not carry: the paint palette and each
+--- tuning slider's step. Answered on every path.
+RegisterNUICallback('settingsPreview', function(_, done)
+    local ok, out = pcall(function()
+        local t = Config.Tuning
+        return { palette = Catalogue.palette(), tuning = { Stance = t.Stance, Setup = t.Setup, Drive = t.Drive } }
+    end)
+    if not ok then print('[whip_autos] settings preview: ' .. tostring(out)) end
+    done(ok and out or {})
+end)
+
 --- The shelf and category on screen, for the camera and the bonnet (Session.setFocus).
 cb('focus', function(data)
     if not Session.isActive() then return end
@@ -221,13 +233,6 @@ end)
 cb('camera', function()
     if not Session.isActive() then return end
     SendNUIMessage({ action = 'camera', standard = Session.toggleStandardCamera() })
-end)
-
--- The server's default changed in /whip: a player with no choice of their own follows it at once.
-Whip.onConfigChanged('Camera.followParts', function()
-    if not Session.isActive() then return end
-    local standard = Session.applyCameraChoice()
-    if open then SendNUIMessage({ action = 'camera', standard = standard }) end
 end)
 
 --- The picker column opened or closed: how far to move the car on screen, as a share of the screen's

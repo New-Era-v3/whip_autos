@@ -10,24 +10,37 @@ local SCHEMA = 1
 
 local store = { schema = SCHEMA, engines = {} }
 
---- The shop's list (model, label, class, hp, torque), built once per change (of engines.json, or of the
---- hidden or sound-only classes in /whip).
+--- The shop's list (model, label, class, hp), built once per change (of engines.json, or of the hidden engines or
+--- classes or the sound-only classes in /whip).
 local listCache = nil
 Whip.onConfigChanged('Tuning.HiddenEngineClasses', function() listCache = nil end)
+Whip.onConfigChanged('Tuning.HiddenEngines', function() listCache = nil end)
 Whip.onConfigChanged('Tuning.SoundOnlyEngineClasses', function() listCache = nil end)
 
 Engines = {}
 
---- One engine by model name, or nil (also nil for a hidden class).
+--- Is this engine left out: its model (Config.Tuning.HiddenEngines) or its class (HiddenEngineClasses)?
+---@param model string  lower case
+---@param e table  its engines.json entry
+---@return boolean
+local function hidden(model, e)
+    for _, c in ipairs(Config.Tuning.HiddenEngineClasses or {}) do
+        if e.class == c then return true end
+    end
+    for _, m in ipairs(Config.Tuning.HiddenEngines or {}) do
+        if type(m) == 'string' and m:lower() == model then return true end
+    end
+    return false
+end
+
+--- One engine by model name, or nil (also nil for one left out).
 ---@param model string
 ---@return table|nil  { label, class, mass, drive = { field = value }, topSpeed, accel }
 function Engines.get(model)
     if type(model) ~= 'string' then return nil end
-    local e = store.engines[model:lower()]
-    if not e then return nil end
-    for _, c in ipairs(Config.Tuning.HiddenEngineClasses or {}) do
-        if e.class == c then return nil end
-    end
+    model = model:lower()
+    local e = store.engines[model]
+    if not e or hidden(model, e) then return nil end
     return e
 end
 
@@ -39,21 +52,15 @@ function Engines.data(model)
     return TuningEngineData(model, e, TuningEngineSound(model))
 end
 
---- An engine's horsepower and torque (Nm), worked out from its handling: GTA keeps neither. Torque is
---- the community's reading of drive force (GTAMods wiki: fInitialDriveForce = wheel torque Nm ÷ weight kg),
---- so drive force × the donor's weight, which an engine swap carries over (TuningEngineSet). Horsepower
---- is that torque pushing (× g × 0.9, the top gear) at 80% of the top-gear redline speed
---- (fInitialDriveMaxFlatVel × 1.2 ÷ 0.9 km/h), where GTA's flat torque curve starts to fall.
---- nil, nil when engines.json lacks a figure.
----@return integer|nil hp, integer|nil torque
+--- An engine's horsepower, worked out from its handling (GTA keeps none) as the dyno reads it at its peak
+--- (Dyno.peakHp), with the donor's weight (which an engine swap carries over: TuningEngineSet). Its torque goes by its
+--- rev range, which each player's game knows (client/tuning.lua). nil when engines.json lacks a figure.
+---@return integer|nil hp
 local function power(e)
     local drive = type(e.drive) == 'table' and e.drive or {}
     local force, flatVel, mass = tonumber(drive.fInitialDriveForce), tonumber(drive.fInitialDriveMaxFlatVel), tonumber(e.mass)
-    if not force or not flatVel or not mass then return nil, nil end
-    local torque = force * mass
-    local metresPerSecond = 0.8 * flatVel * 1.2 / 0.9 / 3.6
-    local watts = torque * 9.81 * 0.9 * metresPerSecond
-    return math.floor(watts / 745.7 + 0.5), math.floor(torque + 0.5)
+    if not force or not flatVel or not mass then return nil end
+    return math.floor(Dyno.peakHp(force, mass, flatVel) + 0.5)
 end
 
 Engines.power = power
@@ -61,13 +68,10 @@ Engines.power = power
 --- Every engine the shop lists, sorted by label.
 function Engines.list()
     if listCache then return listCache end
-    local hidden = {}
-    for _, c in ipairs(Config.Tuning.HiddenEngineClasses or {}) do hidden[c] = true end
     local out = {}
     for model, e in pairs(store.engines) do
-        if not hidden[e.class] then
-            local hp, torque = power(e)
-            out[#out + 1] = { model = model, label = e.label, class = e.class, hp = hp, torque = torque,
+        if not hidden(model, e) then
+            out[#out + 1] = { model = model, label = e.label, class = e.class, hp = power(e),
                               soundOnly = TuningSoundOnlyClass(e.class) or nil }
         end
     end
@@ -76,6 +80,27 @@ function Engines.list()
         return a.model < b.model
     end)
     listCache = out
+    return out
+end
+
+--- Every engine engines.json holds, left out or not, for the settings page's engine list (shared/settings.lua, its
+--- choices): what to tick, grouped by class, with its power. Torque here is at Dyno.LIMITER_RPM; the shop's own
+--- (client/tuning.lua) reads each engine's rev range, so it can differ a little.
+---@return table[]  { value = model, label, group = class, note, hp, torque }
+function Engines.choices()
+    local out = {}
+    for model, e in pairs(store.engines) do
+        local hp = power(e)
+        out[#out + 1] = {
+            value = model, label = e.label or model, group = e.class, hp = hp,
+            note = hp and (hp .. ' hp') or nil,
+            torque = hp and math.floor(Dyno.peakTorque(hp, Dyno.LIMITER_RPM) + 0.5) or nil,
+        }
+    end
+    table.sort(out, function(a, b)
+        if a.label ~= b.label then return tostring(a.label) < tostring(b.label) end
+        return a.value < b.value
+    end)
     return out
 end
 
@@ -90,7 +115,12 @@ local function load()
         Whip.startProblem('engines.json cannot be read, so engine swaps have nothing to offer: run /whiplashengines in game to build it again')
         return
     end
-    store.engines = data.engines
+    -- a list measured before boats and aircraft were left out (TuningNoEngineClass) loses them here
+    local engines = {}
+    for model, e in pairs(data.engines) do
+        if type(e) == 'table' and not TuningNoEngineClass[e.class] then engines[model] = e end
+    end
+    store.engines = engines
     store.builtAt, store.builtBy = data.builtAt, data.builtBy
     listCache = nil
 end
@@ -110,7 +140,7 @@ end)
 -- One measured engine, checked before it is kept
 -- ============================================
 
-local function finite(n) return type(n) == 'number' and n == n and n ~= math.huge and n ~= -math.huge end
+local finite = TuningFinite
 
 --- A measured entry from the client, cleaned, or nil when any part is not what the tool produces.
 local function cleanEntry(e)
@@ -124,9 +154,11 @@ local function cleanEntry(e)
         drive[field] = e.drive[field]
     end
     if drive.fInitialDriveForce <= 0 then return nil end     -- no engine (a trailer)
+    local class = math.floor(tonumber(e.class) or -1)
+    if TuningNoEngineClass[class] then return nil end
     return model, {
         label = type(e.label) == 'string' and e.label:sub(1, 60) or model,
-        class = math.floor(tonumber(e.class) or -1),
+        class = class,
         mass = e.mass,
         drive = drive,
         topSpeed = finite(e.topSpeed) and math.floor(e.topSpeed + 0.5) or nil,

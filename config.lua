@@ -1,6 +1,6 @@
 -- whip_autos configuration: prices, parts and where the shop is. The server charges from its own copy; the client
--- reads this only to show prices. Most settings are also on /whip → Settings → Autos, and a value saved there beats
--- this file (Reset puts this file's value back).
+-- reads this only to show prices. The ones an owner usually changes are also on /whip → Settings → Autos, and a value
+-- saved there beats this file (Reset puts this file's value back).
 
 Config = {}
 
@@ -8,11 +8,12 @@ Config = {}
 --- the F1 wheel. Keep the radius small: a car still driving in through the doorway (about 6 m away) should not count.
 Config.Shop = {
     label   = 'Whiplash',
-    coords  = vector3(-336.23, -116.73, 38.70),
+    -- the shop entry: the middle of the lift, and as w the way a car on it faces (in from the roller door)
+    coords  = vector4(-336.23, -116.73, 38.70, 272.0),
     radius  = 3.0,
 
-    -- Pink floor marker. Decoration only; when false its per-frame thread never starts.
-    marker = false,
+    -- The lift marked on the ground with a wrench, lit once a car is on it. false: no mark.
+    marker = true,
 }
 
 -- true: the shop itself (its floor, wheel entry and blip) is only for developers with developer mode on. Players get
@@ -224,8 +225,8 @@ Config.WheelCategories = {
     [12] = 'Track',
 }
 
---- Performance parts: ordinary GTA mod slots. The Turbo (slot 18) is whip's turbo, sold in stages (Config.Turbo.Stages);
---- GTA's own turbo part goes on with it, for its sound.
+--- Performance parts: ordinary GTA mod slots. The Turbo (slot 18) is whip's turbo (Config.Turbo); GTA's own turbo part
+--- goes on with it, for its sound.
 Config.Performance = {
     { id = 11, name = 'Engine',          price = 12000 },
     { id = 12, name = 'Brakes',          price = 8000  },
@@ -234,8 +235,9 @@ Config.Performance = {
     { id = 16, name = 'Armour',          price = 9000  },
 }
 
---- Slots that are on or off rather than a list. The Turbo is the exception: a list of Config.Turbo.Stages, each at its
---- own price (its price here is not used).
+--- Slots that are on or off rather than a list. The Turbo row is not used: the turbo is whip's own (Config.Turbo), at
+--- Config.Turbo.Price. Keep all three rows: the settings page's list has these rows, and a list saved there that does
+--- not fit them is ignored.
 Config.Toggles = {
     { id = 18, name = 'Turbo',           price = 0     },
     { id = 20, name = 'Tyre Smoke',      price = 1500  },
@@ -592,17 +594,8 @@ Config.Colours = {
     { index = 222, name = 'Light Holographic',           hex = '#C8CBD2', hex2 = '#98BED2', family = 'Chameleon' },
 }
 
--- Services: work on the car, never previewed, applied only once paid.
-
---- Repair is the only service. A new entry is listed and priced; what it does to the car needs code.
-Config.Services = {
-    {
-        id    = 'repair',
-        name  = 'Repair',
-        desc  = 'Panels, engine, tyres, and a wash with it.',
-        price = 1000,
-    },
-}
+-- Repair, on the shop's counter: panels, engine, tyres and a wash, applied once paid.
+Config.RepairPrice = 1000
 
 --- The top-level shelves, in the order shown. `framing` names a shot in Config.Camera.framings;
 --- false leaves the camera where it is.
@@ -629,15 +622,17 @@ Config.Tuning = {
     MinDriveForce = 0.10,
     MaxDriveForce = false,
 
-    -- These classes swap the engine sound only (14 boats, 15 helicopters, 16 planes), as their power figures would
-    -- make a car a rocket or a brick. Remove a class to transplant its figures anyway.
-    SoundOnlyEngineClasses = { 14, 15, 16 },
+    -- GTA classes whose engines swap the sound only, not the power (same numbers as below). Boats and aircraft are never
+    -- in the engine list.
+    SoundOnlyEngineClasses = {},
 
     -- GTA classes left out of the engine list (empty = show all). 0 compacts, 1 sedans, 2 SUVs,
     -- 3 coupes, 4 muscle, 5 sports classics, 6 sports, 7 super, 8 motorcycles, 9 off-road,
-    -- 10 industrial, 11 utility, 12 vans, 14 boats, 15 helicopters, 16 planes, 17 service,
-    -- 18 emergency, 19 military, 20 commercial, 22 open wheel.
+    -- 10 industrial, 11 utility, 12 vans, 17 service, 18 emergency, 19 military, 20 commercial, 22 open wheel.
     HiddenEngineClasses = {},
+
+    -- Single engines left out of the engine list, by model name: { 'oppressor2', 'adder' }.
+    HiddenEngines = {},
 
     -- Engine sound by model name. For add-on cars whose sound is named differently:
     -- ['model'] = 'soundname'.
@@ -699,27 +694,21 @@ Config.Tuning = {
 }
 
 -- Power: the turbo, nitrous, every car's top speed, and how long a gear change takes
--- What an admin saves in /whip → Settings → Autos (Power and Shifting groups) wins over these; a number outside what
--- the page allows is kept inside the limits, with a console line. Top speed, shift times and the gearbox computer
--- change every car on the server. Each can be turned off: TopSpeedBonusMph = 0, RealisticShifting = false,
+-- What an admin saves in /whip → Settings → Autos (Performance, Tuning and Driving) wins over these; a number outside
+-- its limits (shared/power.lua) is read as the nearest limit. Top speed, shift times and the gearbox computer change
+-- every car on the server. Each can be turned off: TopSpeedBonusMph = 0, RealisticShifting = false,
 -- Gearbox.Enabled = false.
 
--- Turbo: sold at Whiplash (Performance → Turbo) in stages, each the most boost (psi) a turbo makes, with a price.
--- A bigger turbo is slower to build boost. Add and reprice stages freely, but never remove one or change its psi once
--- bought: a car keeps the psi it bought, and a psi no longer listed gives it no boost and no refund. Each psi is a
--- whole number from 1 to 30, no two the same. Keep 15.
+-- Turbo: sold at Whiplash (Performance → Turbo), on or off, at Price. More boost is more power, slower to build. A car
+-- keeps the psi it has: narrowing MinPsi..MaxPsi past it leaves that car no boost until it is tuned back inside.
 Config.Turbo = {
-    Stages = {
-        { psi = 5,  price = 10000 },
-        { psi = 10, price = 15000 },
-        { psi = 15, price = 20000 },
-        { psi = 20, price = 25000 },
-        { psi = 25, price = 30000 },
-        { psi = 30, price = 35000 },
-    },
+    Price          = 20000,
+    Psi            = 15,     -- the full boost it is fitted at; an ECU tunes it from MinPsi to MaxPsi (whole psi, 1 to 30)
+    MinPsi         = 5,
+    MaxPsi         = 30,
     TorquePerPsi   = 0.033,  -- extra torque per psi at full boost: 0.033 = a 15 psi turbo adds about 50%, a 30 psi one 99%
-    SpoolFastest   = 0.5,    -- seconds the smallest turbo (5 psi) takes to build full boost, foot flat at the limiter
-    SpoolSlowest   = 3.0,    -- and the biggest (30 psi); the ones between in a straight line. About six times as long at idle revs
+    SpoolFastest   = 0.5,    -- seconds a turbo at MinPsi takes to build full boost, foot flat at the limiter
+    SpoolSlowest   = 3.0,    -- and at MaxPsi; the ones between in a straight line. About six times as long at idle revs
     ShiftLossMin   = 20,     -- each gear change dumps between these two percent of the boost
     ShiftLossMax   = 50,
 }
@@ -730,6 +719,20 @@ Config.Nitrous = {
     Torque         = 3.0,    -- the engine's torque while boosting: 3 = three times
     BottleSeconds  = 20,     -- seconds of boost in a full bottle
     InstallSeconds = 10,     -- how long fitting one takes
+}
+
+-- ECU: sold on the Tuning shelf, then tuned on a dyno's screen for free.
+Config.Ecu = {
+    Price        = 25000,
+    Ignition     = 15,       -- %: advanced fully, this much more torque low and mid, as much less at the top
+    Cam          = 15,       -- %: top end fully, this much more torque at the limiter and less low down; low end the
+                             -- other way
+    Mixture      = 10,       -- %: rich fully, this much more torque; lean this much less
+    LeanSave     = 40,       -- %: lean fully, this much less fuel burned
+    NitrousJet   = 50,       -- %: big shot fully, this much more nitrous torque, the bottle emptying as much faster
+    FuelPerNotch = 10,       -- %: more fuel burned for every notch of the ignition or cam either way, and of the other
+                             -- sliders right of the middle (with whip_fuel)
+    Points       = 0,        -- a cap on what a tune adds up to (each % of peak power, torque, 0-60, top speed); 0: none
 }
 
 -- Top speed: how much faster every car and motorbike can go, in mph. The gears are made longer, so a car only gets
@@ -815,6 +818,26 @@ Config.Gearbox = {
     Kickdown = 0.8,        -- the aggression built this high: a change down of a gear or two
     KickdownRoom = 0.10,   -- a change down under throttle must land clear of this top share of the rev range
     HandsOff = 0.92,       -- from this aggression up, GTA's own box
+}
+
+-- Dyno: the roller a car spins up. Heavier takes longer, and a weak engine longer still.
+Config.Dyno = {
+    RollerKg = 4000,       -- cars: a pull of about 40 seconds for a 250 hp car, 20 for 500
+    BikeRollerKg = 600,    -- motorbikes, which push far less
+    -- The most a car's wheel is drawn turning, in degrees a frame (0: no limit). Faster than this a spoked wheel
+    -- strobes: it looks to slow, stop or run backwards. The rollers, the revs and the readings keep the true speed.
+    WheelSpinCap = 24,
+
+    -- The shop's dynos, up to 10, each taking any car, with its ramps and a screen on a stand ahead of it, made by
+    -- each player's own game near them. Each place is the middle of a bed on the floor (the floor under it is found,
+    -- so a little high is fine) and, last, the way a car on it faces. A bed is 3.4 m wide and 4.7 m long, its ramps
+    -- 2.4 m more behind it, its stand 3.5 m ahead of its middle. Placed in game from /whip → Settings → Autos → Dyno;
+    -- /whiplashdyno bed tries a place out and prints it to F8. An empty list: no dynos.
+    Places = {
+        { at = vector4(-319.548, -92.429, 37.697, 310.09) },
+        { at = vector4(-315.075, -94.049, 37.697, 310.09) },
+        { at = vector4(-310.602, -95.669, 37.697, 310.09) },
+    },
 }
 
 -- The engine list tool (/whiplashengines)

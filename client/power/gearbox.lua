@@ -112,18 +112,8 @@ end
 
 -- The car's gears
 
---- Whether the game has the gear natives (FiveM's own). Missing on a build: the computer stays off,
---- said once.
-local gearsOk = type(GetVehicleCurrentGear) == 'function' and type(GetVehicleNextGear) == 'function'
-    and type(SetVehicleNextGear) == 'function' and type(SetVehicleCurrentGear) == 'function'
-    and type(GetVehicleHighGear) == 'function' and type(SetVehicleHighGear) == 'function'
-    and type(GetVehicleGearRatio) == 'function' and type(SetVehicleGearRatio) == 'function'
-if not gearsOk then print('[whip_autos] the gearbox computer is off: this game has no gear natives') end
-
---- Is GTA's clutch out (a change of its own still biting)? False when the game cannot say.
-local clutchOk = type(GetVehicleClutch) == 'function'
+--- Is GTA's clutch out (a change of its own still biting)?
 local function clutchOut(veh)
-    if not clutchOk then return false end
     local c = GetVehicleClutch(veh)
     return type(c) == 'number' and c < CLUTCH_IN
 end
@@ -133,7 +123,7 @@ end
 ---@field high number
 ---@field ratio number[]
 ---@field want number
----@field applied number|nil
+---@field applied number
 
 --- The car the computer drives, on one gear: { veh, high, ratio = { [gear] = GTA's ratio }, want, applied }. `high`
 --- and `ratio` are the car's own, put back when handed back; `want` is the gear driven, `applied` the gear whose ratio
@@ -141,23 +131,81 @@ end
 ---@type WhipAutosGearCar|nil
 local car = nil
 
---- The car's gearbox as GTA has it: its gears and their ratios. nil, why when it cannot be driven.
-local function readGearbox(veh, high)
+-- Holding a gear. GTA's own box does not stay in a gear it is asked for: it puts its own back within a few frames,
+-- and every change it makes is a gear change to the turbo, which dumps boost for it. So a gear is held by giving GTA
+-- one gear with the wanted gear's ratio (oneGear), and putting it back in that gear whenever it moves (intoGear). The
+-- dyno holds a car that way every frame (GearboxHold: client/dyno.lua). The computer takes a car with GearboxHold too,
+-- and then keeps the two apart: a box GTA rebuilt is read again before it is set to one gear (guard), and a car in
+-- reverse is left there (frame).
+
+--- A car's gearbox as GTA has it: { high = its gears, ratio = { [gear] = its ratio } } (`high` given: that many), or
+--- false and why.
+---@param veh number
+---@param high integer|nil
+---@return table|false box, string|nil why
+function GearboxRead(veh, high)
     high = high or GetVehicleHighGear(veh)
-    if type(high) ~= 'number' or high < 2 then return nil, 'it has one gear' end
+    if type(high) ~= 'number' or high < 1 then return false, 'it has no gears' end
     local ratio = {}
     for g = 1, high do
         local r = GetVehicleGearRatio(veh, g)
-        if type(r) ~= 'number' or r <= 0 then return nil, ('gear %d has no ratio'):format(g) end
+        if type(r) ~= 'number' or r <= 0 then return false, ('gear %d has no ratio'):format(g) end
         ratio[g] = r
     end
     return { high = high, ratio = ratio }
 end
 
---- The rev dial shows `gear` (nil: the game's again).
-local function showGear(veh, gear)
+--- GTA's box given one gear, of `ratio`.
+local function oneGear(veh, ratio)
+    SetVehicleHighGear(veh, 1)
+    SetVehicleGearRatio(veh, 1, ratio + 0.0)
+end
+
+--- GTA's box put in its one gear.
+local function intoGear(veh)
+    SetVehicleNextGear(veh, 1)
+    SetVehicleCurrentGear(veh, 1)
+end
+
+--- A car held in a gear of `ratio`: GTA's box given one gear, of that ratio, and put in it. `set`: the ratio is written
+--- (the gear changed); otherwise only what GTA moved is put back, so it costs two natives a frame.
+---@param veh number
+---@param ratio number
+---@param set boolean|nil
+function GearboxHold(veh, ratio, set)
+    if set or GetVehicleHighGear(veh) ~= 1 then oneGear(veh, ratio) end
+    if GetVehicleCurrentGear(veh) ~= 1 then intoGear(veh) end
+end
+
+--- A held car given its own box back (`high` gears, the first of ratio `first`), going on in `gear` if it is going
+--- forward (nil: the gear GTA's box picks).
+---@param veh number
+---@param high integer
+---@param first number
+---@param gear integer|nil
+function GearboxRestore(veh, high, first, gear)
+    SetVehicleGearRatio(veh, 1, first + 0.0)
+    SetVehicleHighGear(veh, high)
+    if gear and GetVehicleCurrentGear(veh) >= 1 then
+        SetVehicleNextGear(veh, gear)
+        SetVehicleCurrentGear(veh, gear)
+    end
+end
+
+--- The rev dial shows `gear` (nil: the game's again). A whip_core that is not there is not asked.
+---@param veh number
+---@param gear integer|nil
+function GearboxShowGear(veh, gear)
     if GetResourceState('whip_core') ~= 'started' then return end
     pcall(function() exports.whip_core:SetVehicleDialGear({ entity = veh }, gear) end)
+end
+local showGear = GearboxShowGear
+
+--- The car's gearbox as GTA has it, for the computer to drive: nil, why when it has one gear.
+local function readGearbox(veh, high)
+    local box, why = GearboxRead(veh, high)
+    if box and box.high < 2 then return false, 'it has one gear' end
+    return box, why
 end
 
 --- Gear 1 gets the ratio of the gear wanted, if it has not already.
@@ -229,15 +277,8 @@ local function giveBack(why)
     endShift()
     check = nil
     if DoesEntityExist(c.veh) then
-        pcall(function()
-            SetVehicleGearRatio(c.veh, 1, c.ratio[1] + 0.0)
-            SetVehicleHighGear(c.veh, c.high)
-            -- Going forward, from the gear it was really in: GTA's box goes on from there.
-            if GetVehicleCurrentGear(c.veh) >= 1 then
-                SetVehicleNextGear(c.veh, c.want)
-                SetVehicleCurrentGear(c.veh, c.want)
-            end
-        end)
+        -- going forward, from the gear it was really in: GTA's box goes on from there
+        pcall(GearboxRestore, c.veh, c.high, c.ratio[1], c.want)
         showGear(c.veh, nil)
     end
     say('GTA\'s own box again (%s)', why)
@@ -261,11 +302,9 @@ local function take(veh, gear, rpm, speed, now, settled)
         say('not driving this car: %s', why)
         return false
     end
-    car = { veh = veh, high = box.high, ratio = box.ratio, want = math.max(1, math.min(box.high, gear)), applied = nil }
-    SetVehicleHighGear(veh, 1)
-    SetVehicleNextGear(veh, 1)
-    SetVehicleCurrentGear(veh, 1)
-    applyRatio()
+    local want = math.max(1, math.min(box.high, gear))
+    car = { veh = veh, high = box.high, ratio = box.ratio, want = want, applied = want }
+    GearboxHold(veh, box.ratio[want], true)
     showGear(veh, car.want)
     changedAt = now
     rise, lastRpm = 0.0, nil
@@ -279,7 +318,7 @@ end
 local function shiftTiming(veh, up)
     local t = seen[up and 'up' or 'down']
     if t then return t.seconds, t.switchAt end
-    local rate = GetVehicleHandlingFloat(veh, 'CHandlingData', up and 'fClutchChangeRateScaleUpShift' or 'fClutchChangeRateScaleDownShift')
+    local rate = AutosHandling(veh, up and 'fClutchChangeRateScaleUpShift' or 'fClutchChangeRateScaleDownShift')
     local seconds = (type(rate) == 'number' and rate > 0) and CLUTCH_SECONDS / rate or 0.5
     return math.max(SHIFT_MIN, math.min(SHIFT_MAX, seconds)), SWITCH_AT
 end
@@ -360,7 +399,7 @@ local function guard(veh)
     ---@cast car -nil
     local high = GetVehicleHighGear(veh)
     local r1 = GetVehicleGearRatio(veh, 1)
-    local ours = type(r1) == 'number' and math.abs(r1 - car.ratio[car.applied or 1]) < 0.0005
+    local ours = type(r1) == 'number' and math.abs(r1 - car.ratio[car.applied]) < 0.0005
     if high == 1 and ours then return true end
     -- Our ratio still in gear 1 means only the gear count moved: gear 1's own ratio is the one kept.
     local box, why = readGearbox(veh, high ~= 1 and high or car.high)
@@ -370,10 +409,10 @@ local function guard(veh)
         off = true
         return false
     end
-    car.high, car.ratio, car.applied = box.high, box.ratio, nil
+    car.high, car.ratio = box.high, box.ratio
     car.want = math.min(car.want, car.high)
-    SetVehicleHighGear(veh, 1)
-    applyRatio()
+    oneGear(veh, car.ratio[car.want])
+    car.applied = car.want
     say('its gearbox was rebuilt (a tuning change?): driving it again, %d gears', car.high)
     return true
 end
@@ -449,10 +488,7 @@ local function frame(veh, now, dt)
         check = nil
         return
     end
-    if gear ~= 1 or nextGear ~= 1 then
-        SetVehicleNextGear(veh, 1)
-        SetVehicleCurrentGear(veh, 1)
-    end
+    if gear ~= 1 or nextGear ~= 1 then intoGear(veh) end
 
     -- A take or a change, checked: the revs moved with the ratio. If not, back to GTA's box; twice running means this
     -- game does not drive by the ratio, and the car stays GTA's.
@@ -558,15 +594,25 @@ local turn = 0        -- bumped by every start, so an older loop stops
 local onPad = false
 AddEventHandler('whip_core:pad:deviceChanged', function(d) onPad = type(d) == 'table' and d.pad == true end)
 
+--- The dyno has the car (client/dyno.lua sets the gear and the revs itself): the computer stands down.
+local paused = false
+
 local function usable()
-    return gearsOk and G.enabled and onPad
+    return G.enabled and onPad and not paused
+end
+
+--- For the dyno: stand down (the car goes back to GTA's own box at once, its own gears with it), or carry on.
+---@param on boolean
+function GearboxPause(on)
+    paused = on == true
+    if paused then reset() end
 end
 
 --- Follow the car this player now drives (nil: none).
 local function drive(veh)
     turn = turn + 1
     reset()
-    driving = (veh and veh ~= 0 and gearsOk and PowerClasses[GetVehicleClass(veh)]) and veh or nil
+    driving = (veh and veh ~= 0 and PowerClasses[GetVehicleClass(veh)]) and veh or nil
     if not driving then return end
     local me, drivenCar = turn, driving
     CreateThread(function()

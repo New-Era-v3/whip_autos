@@ -5,7 +5,7 @@
 AutosOrder = {}
 
 local NAMES = { tint = 'Window tint', neon = 'Neon layout', neoncolor = 'Neon colour', [48] = 'Livery',
-    engine = 'Engine swap', stance = 'Stance', setup = 'Handling setup', drive = 'Drivetrain' }
+    engine = 'Engine swap', ecu = 'ECU', stance = 'Stance', setup = 'Handling setup', drive = 'Drivetrain' }
 
 local function nameOf(slot)
     if NAMES[slot] then return NAMES[slot] end
@@ -27,6 +27,7 @@ end
 -- What a line is, in words. Built here, so the customer never reads a text the mechanic's game made up.
 local function labelOf(line)
     local slot, index, name = line.slot, line.index, nameOf(line.slot)
+    if slot == 'ecu' then return ('%s: %s'):format(name, index == 0 and 'off' or 'on') end
     if line.tuning then
         if slot == 'engine' then
             local e = line.engine ~= 'stock' and Engines.get(line.engine)
@@ -40,7 +41,6 @@ local function labelOf(line)
     elseif slot == 22 and index > 0 then choice = Config.XenonColours.options[index].name
     elseif slot == 20 and index > 0 then choice = Config.TyreSmokeColours.options[index].name
     elseif slot == 'neoncolor' then choice = Config.Neon.colours[index].name
-    elseif slot == 18 and index > 0 then choice = 'stage ' .. index
     elseif slot == 18 or slot == 20 or slot == 22 or slot == 'neon' or ShopExtraOf(slot) then choice = index == 0 and 'off' or 'on'
     elseif index == -1 then choice = 'back to stock'
     else
