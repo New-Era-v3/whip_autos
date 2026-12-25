@@ -114,6 +114,16 @@ local function sayMost(veh)
     if most > 0 then TriggerServerEvent('whip_autos:server:carMost', GetEntityModel(veh) & 0xFFFFFFFF, most) end
 end
 
+--- A free visit (OpenOrder's `free`): every part shows at nothing.
+local function freePrices(cat)
+    for _, cats in pairs(cat) do
+        for _, c in ipairs(cats) do
+            if c.price then c.price = 0 end
+            for _, it in ipairs(c.items or {}) do it.price = 0 end
+        end
+    end
+end
+
 --- Starts a visit: claims the car on the server, takes control, then sets up the page, camera and controls. Must run
 --- in a thread (it waits on the server).
 ---@param opts table|nil  { anywhere = true } for /whiplash; { director = true }: the Director let them in
@@ -150,7 +160,7 @@ function Session.open(opts)
     end
 
     active, vehicle, vehicleId = true, veh, vId
-    anywhere, order = anyPlace, forOrder == true
+    anywhere, order = anyPlace, forOrder or false
     basket, controlLost, section = {}, false, nil
     touched = {}
     catalogue = Catalogue.build(veh)
@@ -164,6 +174,7 @@ function Session.open(opts)
     end
 
     -- Taken after control and before any preview, so it is how the car arrived.
+    if order and order.free then freePrices(catalogue) end
     originalProps = Whip.core:GetVehicleProperties({ entity = veh }) or nil   -- { entity = } because a bare number is a vehicleId
 
     -- Holds the car's stored look: if this resource stops before close(), whip puts it back.
@@ -177,7 +188,7 @@ function Session.open(opts)
     blockShopControls()
 
     Session.applyCameraChoice()   -- the standard camera or the part shots, before the camera starts
-    Cam.start(veh, Config.Camera.default, order)
+    Cam.start(veh, Config.Camera.default, order ~= false)
     startLoops()
     return true
 end
@@ -218,7 +229,7 @@ end
 --- Is this visit the world builder's, setting how a car spawns?
 function Session.isBuilder() return active and builder end
 
---- Is this visit a mechanic's, picking parts for a work order?
+--- Is this visit for a work order? { pay, free } (server/order.lua OpenOrder), else false.
 function Session.isOrder() return active and order end
 
 --- The page's Save: the basket as the car's look keeps it (ShopGoal.pack), and the visit ends.

@@ -95,10 +95,11 @@ end
 
 --- Opens the shop for this driver where their car stands, as a work order (server/order.lua). False on a car a goal is
 --- waiting on.
-function DirectorGoals.openOrder(src, ent)
+---@param visit table  { pay, free }: see OpenOrder
+function DirectorGoals.openOrder(src, ent, visit)
     local had = grants[NetworkGetNetworkIdFromEntity(ent)]
     if had and had.job then return false end
-    sendOpen(ent, { src }, { allowed = { [src] = true }, untilMs = GetGameTimer() + GRANT_MS, order = true })
+    sendOpen(ent, { src }, { allowed = { [src] = true }, untilMs = GetGameTimer() + GRANT_MS, order = visit })
     return true
 end
 

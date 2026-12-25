@@ -1,6 +1,6 @@
 -- Work orders: a mechanic picks parts on the Whiplash screen, and another resource (nerp_mechanic) has them paid for and
 -- fitted by hand. OpenOrder opens the screen, 'whip_autos:orderPlaced' hands over the priced lines, FitOrder puts one
--- line on the car. Nothing is charged here.
+-- line on the car. A mechanic's visit charges nothing; an owner's own visit (`pay`) is paid at the basket.
 
 AutosOrder = {}
 
@@ -51,7 +51,9 @@ local function labelOf(line)
 end
 
 --- Called by onPurchase (server/main.lua) with lines it has checked and priced.
-function AutosOrder.place(source, vehicleId, lines)
+---@param visit table  { pay, free }: how OpenOrder opened it
+---@param paid number  what the basket took
+function AutosOrder.place(source, charId, vehicleId, lines, visit, paid)
     local out = {}
     for _, line in ipairs(lines) do
         if not SHOP_SERVICES[line.slot] then
@@ -67,15 +69,20 @@ function AutosOrder.place(source, vehicleId, lines)
         end
     end
     -- Server only, not a net event.
-    if #out > 0 then TriggerEvent('whip_autos:orderPlaced', { source = source, vehicleId = vehicleId, lines = out }) end
+    if #out > 0 then
+        TriggerEvent('whip_autos:orderPlaced', { source = source, charId = charId, vehicleId = vehicleId, lines = out, pay = visit.pay, paid = paid })
+    end
 end
 
 --- Opens the parts screen for `source`, who must be at the wheel of the car. The caller checks who may do this.
-exports('OpenOrder', function(source, vehicleId)
+--- `opts.pay`: the owner's own visit, paid at the basket ('whip_autos:orderPlaced' says pay = true and how much was paid;
+--- giving it back is then the other resource's). `opts.free`: every price shows as $0 and nothing is charged.
+exports('OpenOrder', function(source, vehicleId, opts)
     if not exports.whip_core:IsPlayerDrivingVehicle(source, vehicleId) then return false, "Sit in the driver's seat first" end
     local v = exports.whip_core:GetVehicle(vehicleId)
     if not v or not v.entity then return false, 'That vehicle is gone' end
-    if not DirectorGoals.openOrder(source, v.entity) then return false, 'That car is part of a running scenario' end
+    local visit = { pay = opts ~= nil and opts.pay == true, free = opts ~= nil and opts.free == true }
+    if not DirectorGoals.openOrder(source, v.entity, visit) then return false, 'That car is part of a running scenario' end
     return true
 end)
 
@@ -98,6 +105,8 @@ end)
 
 --- Fits ordered lines: `entries` are the `entry` of lines 'whip_autos:orderPlaced' gave out. One write: all or none.
 exports('FitOrder', function(vehicleId, entries)
+    -- Leaving the parts screen takes its previews off, and would take a part fitted meanwhile off with them.
+    if AutosSessions.inUse(vehicleId) then return false, 'somebody is choosing parts in this car. Ask them to leave the screen first.' end
     local parts, changes = {}, {}
     for _, e in ipairs(entries) do
         if not e.tuning then parts[#parts + 1] = e end

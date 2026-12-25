@@ -350,6 +350,27 @@ function Cam.setScreenShift(s)
     if shiftOpen() and not wasOpen then applyShiftYaw() end
 end
 
+-- ---- the light -------------------------------------------------------------
+
+--- A service bay is dark: on a work-order visit the car stands between lamps only this player's game draws, gone with the
+--- camera. Close to the bodywork, because the game's lamps fade out within a couple of metres.
+local LAMP_OFF, LAMP_RANGE, LAMP_POWER = 1.2, 6.0, 10.0
+
+local function drawLamps()
+    local lo, hi = GetModelDimensions(GetEntityModel(target))
+    local z = hi.z + 0.3
+    for _, y in ipairs({ lo.y * 0.55, hi.y * 0.55 }) do
+        for _, x in ipairs({ lo.x - LAMP_OFF, hi.x + LAMP_OFF }) do
+            local p = GetOffsetFromEntityInWorldCoords(target, x, y, z)
+            DrawLightWithRange(p.x, p.y, p.z, 255, 244, 229, LAMP_RANGE, LAMP_POWER)
+        end
+    end
+    for _, y in ipairs({ lo.y - LAMP_OFF, hi.y + LAMP_OFF }) do
+        local p = GetOffsetFromEntityInWorldCoords(target, 0.0, y, z)
+        DrawLightWithRange(p.x, p.y, p.z, 255, 244, 229, LAMP_RANGE, LAMP_POWER)
+    end
+end
+
 -- ---- the loop -------------------------------------------------------------
 
 --- Every frame while the camera is up. Waits out a car that has briefly gone; the session ends the
@@ -481,6 +502,7 @@ runLoop = function(turn)
             SetCamCoord(handle, px, py, pz)
             SetCamRot(handle, pPitch, 0.0, pYaw, 2)
             SetCamFov(handle, pFov)
+            if seekFree then drawLamps() end
         end
 
         Wait(0)

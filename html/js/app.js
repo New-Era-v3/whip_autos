@@ -70,7 +70,9 @@ let engines   = [];   // [ { model, label, class, hp, torque, soundOnly } ] for 
 let padOn     = false; // a controller is the device (ui.lua 'padDevice'): pad hints and rings show (padPress)
 let isOpen    = false;
 let builder   = false; // setting how a Director car spawns (client/look.lua): no services, no prices, Save not pay
-let order     = false; // a mechanic picking parts for a work order: prices show, one tile sends it, nothing is paid here
+let order     = false; // picking parts for a work order: a mechanic's visit has one tile that sends it, nothing is paid here
+let ownVisit  = false; // ... the owner's own visit: the basket is the checkout
+let gratis    = false; // ... and everything is free (a test server): one tile, nothing to pay
 let dev       = false; // developer mode on (ui.lua 'open', 'devMode'): the basket offers Free; the server checks again
 let orbiting  = false;
 let standardCam = false; // the standard camera is on: the orbit shot only, no part shots (client/camera.lua)
@@ -1286,12 +1288,13 @@ function render() {
             payEnabled: !paying && n > 0,
             onCash: () => send('cash'),
             onBank: () => send('bank'),
-            onFree: dev ? () => send('free') : null,   // developer mode only
+            onFree: dev && !order ? () => send('free') : null,   // developer mode only
             onKeep: closeBasket,
             // Setting how a car spawns: one Save, empty or not (an empty one: it spawns as it is). A work order
             // has the same one tile, which sends it.
-            builder: builder || order,
+            builder: builder || (order && (!ownVisit || gratis)),
             order,
+            ownVisit,
             onSave: order ? () => send('order') : saveLook,
             focus: basketOpen && padOn ? dlgFocusId : null,
         },
@@ -1456,7 +1459,9 @@ window.addEventListener('message', (event) => {
             basket    = d.basket || [];
             job       = d.job || null;
             builder   = d.builder === true;
-            order     = d.order === true;
+            order     = !!d.order;
+            ownVisit  = order && d.order.pay === true;
+            gratis    = order && d.order.free === true;
             dev       = d.dev === true;
             standardCam = d.standardCam === true;
             services  = d.services || [];

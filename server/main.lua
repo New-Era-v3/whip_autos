@@ -45,6 +45,12 @@ local function holderPresent(vehicleId, s)
     return exports.whip_core:IsPlayerDrivingVehicle(s.source, vehicleId) == true
 end
 
+--- Is somebody at the wheel with the parts screen open on this car?
+function AutosSessions.inUse(vehicleId)
+    local s = sessions[vehicleId]
+    return s ~= nil and holderPresent(vehicleId, s)
+end
+
 -- Claiming a car
 
 --- 'whip_autos:claim': start a session. Refuses a car someone else is working on with `false, 'why'`. Taken, it
@@ -89,9 +95,9 @@ local function onClaim(source, player, vehicleId, anywhere, director)
     return true, may
 end
 
---- The visit on this car is a work order (server/order.lua): paying becomes sending the basket to the mechanic.
-function AutosSessions.markOrder(vehicleId)
-    sessions[vehicleId].order = true
+--- The visit on this car is a work order (server/order.lua): the basket goes to the mechanic instead of on the car.
+function AutosSessions.markOrder(vehicleId, visit)
+    sessions[vehicleId].order = visit
 end
 
 --- 'whip_autos:server:release': the player left. After a purchase the session is already gone.
@@ -259,7 +265,8 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
     -- The session is the permission: this player claimed this car and has not left it.
     local s = sessions[vehicleId]
     if not s or s.source ~= source then return fail('You are not working on that vehicle') end
-    if method == 'order' and not s.order then return fail('This is not a work order') end
+    local charged = not s.order or (s.order.pay and not s.order.free)   -- an owner's visit is paid here, a mechanic's is not
+    if method == 'order' and charged then return fail('This is not a work order') end
 
     if not exports.whip_core:IsPlayerDrivingVehicle(source, vehicleId) then
         return fail('You must stay in the vehicle')
@@ -406,13 +413,13 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
 
     if #lines == 0 then return fail('Nothing in the basket') end
 
-    -- A mechanic's visit: nothing is charged or fitted here, and the previews come off.
-    if s.order then
+    -- A work order: nothing is fitted here, and the previews come off.
+    local function placeOrder(paid)
         endSession(vehicleId)
         TriggerClientEvent('whip_autos:client:orderSent', source)
-        AutosOrder.place(source, vehicleId, lines)
-        return
+        AutosOrder.place(source, player.charId, vehicleId, lines, s.order, paid)
     end
+    if not charged then return placeOrder(0) end
 
     -- A Director goal on this car pays for the parts it asks for, up to its spend (server/director.lua): what it
     -- pays of each line comes off
@@ -438,6 +445,7 @@ local function onPurchase(source, player, vehicleId, method, basket, shown)
         })
         if not receipt then return fail(payErr or 'Payment failed') end
     end
+    if s.order then return placeOrder(receipt and total or 0) end
 
     -- The parts and the tuning in ONE write, with the payment: all of it or none.
     local hasParts = false
@@ -566,8 +574,8 @@ local function RegisterWithWhip()
         local ok, why = onClaim(source, player, vehicleId, true, true)
         if not ok then return false, why end
         DirectorGoals.claimed(source, grant, netId)
-        if grant.order then AutosSessions.markOrder(vehicleId) end
-        return true, why, grant.order == true
+        if grant.order then AutosSessions.markOrder(vehicleId, grant.order) end
+        return true, why, grant.order or false
     end)
 
     exports.whip_core:SecureEvent('whip_autos:server:release', {

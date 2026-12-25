@@ -71,7 +71,7 @@ local function show()
         catalogue = Session.catalogue() or {},
         sections  = Config.Sections,
         basket    = Goals.dress(Session.basket()),
-        order     = Session.isOrder(),     -- a mechanic's visit: the basket goes to a work order
+        order     = Session.isOrder(),     -- { pay, free }: the basket goes to a work order
         -- Repair: the same for every car. A mechanic repairs by hand.
         services  = Session.isOrder() and {} or ShopServices(),
         job       = Goals.model(),      -- a Director goal's checklist (client/director.lua), or none
